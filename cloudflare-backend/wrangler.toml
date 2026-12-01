@@ -1,0 +1,22 @@
+name = "chutki-rider-api"
+main = "src/index.js"
+compatibility_date = "2025-02-01"
+
+# Create D1 database:
+#   wrangler d1 create chutki-rider-db
+# Apply schema:
+#   wrangler d1 execute chutki-rider-db --remote --file=./schema.sql
+# Set required secret (generate a random 32+ byte string):
+#   wrangler secret put JWT_SECRET
+# Deploy Worker:
+#   wrangler deploy
+
+[[d1_databases]]
+binding = "DB"
+database_name = "chutki-rider-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+# Optional comma-separated list of allowed web origins for admin/web CORS.
+# Native Android OkHttp requests do not send an Origin header.
+ALLOWED_ORIGINS = ""
