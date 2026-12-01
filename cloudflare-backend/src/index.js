@@ -396,6 +396,41 @@ export default {
       }
     }
 
+    // RIDER PASSWORD RESET REQUEST: log a support ticket without revealing whether
+    // an email exists. Admin verifies the rider offline before resetting credentials.
+    if (url.pathname === "/api/auth/forgot-password" && request.method === "POST") {
+      try {
+        const body = await request.json();
+        const email = String(body.email || "").trim().toLowerCase();
+        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
+          return response({ success: false, message: "Enter a valid email address." }, 400);
+        }
+        const rider = await env.DB.prepare(
+          "SELECT id, name, phone FROM users WHERE lower(email) = ? AND role = 'rider' LIMIT 1"
+        ).bind(email).first();
+        if (rider) {
+          await env.DB.prepare(`
+            INSERT INTO rider_feedback
+              (id, rider_id, name, phone, subject, message, status, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)
+          `).bind(
+            crypto.randomUUID(),
+            rider.id,
+            rider.name || "Rider",
+            rider.phone || "",
+            "Password reset request",
+            "Rider requested password reset. Verify identity before admin reset."
+          ).run();
+        }
+        return response({
+          success: true,
+          message: "If a rider account exists, a password reset request has been sent to Admin support."
+        });
+      } catch (error) {
+        return response({ success: false, message: "Could not submit password reset request." }, 500);
+      }
+    }
+
     // AUTHENTICATED USER PROFILE
    if (url.pathname === "/api/auth/me" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
