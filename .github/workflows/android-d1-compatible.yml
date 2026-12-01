@@ -3,6 +3,8 @@ name: Android APK Build
 on:
   push:
     branches: [d1-production-compatibility]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
