@@ -499,7 +499,7 @@ fun AuthScreen(
                                 FleetTextField(
                                     value = regPassword,
                                     onValueChange = { regPassword = it },
-                                    label = "Set Password (min 6 chars)",
+                                    label = "Set Password (min 10 chars)",
                                     placeholder = "••••••••",
                                     leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = TextMuted, modifier = Modifier.size(18.dp)) },
                                     trailingIcon = {
@@ -585,7 +585,7 @@ fun AuthScreen(
                                         }
                                         onRegister(regName, regEmail, regPhone, regUpi, regVehicle, regPassword)
                                     },
-                                    enabled = !isLoading && regPassword == regConfirmPassword && regAgreementAccepted,
+                                    enabled = !isLoading && regPassword.length >= 10 && regPassword == regConfirmPassword && regAgreementAccepted,
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
                                     modifier = Modifier
