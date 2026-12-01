@@ -43,6 +43,20 @@ jobs:
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon
 
+      # The project uses a custom debugConfig pointing at <repo>/debug.keystore.
+      # Generate a throwaway CI-only key; never commit or reuse it for release signing.
+      - name: Generate CI debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias android \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=CI,C=US"
+
       - name: Build debug APK
         run: gradle assembleDebug --no-daemon
 
