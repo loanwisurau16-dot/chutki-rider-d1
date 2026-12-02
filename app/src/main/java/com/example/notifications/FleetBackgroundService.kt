@@ -196,12 +196,10 @@ class FleetBackgroundService : Service() {
                         )
                     } else if (newlyReady.isNotEmpty() && !FleetAppForegroundTracker.isInForeground) {
                         val firstReady = newlyReady.first()
-                        val pickupCode = SecurityUtils.getDisplayablePickupCode(firstReady)
-                        val codeHint = if (!pickupCode.isNullOrBlank()) " Pickup Code: $pickupCode." else ""
                         FleetNotificationHelper.notifyAdminUpdate(
                             context = this@FleetBackgroundService,
                             title = "Order Ready for Pickup!",
-                            body = "Restaurant marked Order #${firstReady.orderId.takeLast(5)} READY FOR PICKUP.$codeHint Open app to pick up now.",
+                            body = "Restaurant marked Order #${firstReady.orderId.takeLast(5)} READY FOR PICKUP. Open app and verify the code provided by the store.",
                             urgent = true,
                             notificationId = FleetNotificationHelper.NOTIF_ID_ORDER_READY,
                             targetTab = FleetNotificationHelper.TAB_ACTIVE
