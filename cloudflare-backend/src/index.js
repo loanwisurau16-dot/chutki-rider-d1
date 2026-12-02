@@ -2963,7 +2963,7 @@ if (
 
     // Deprecated legacy pickup route. All riders must use the hashed,
     // rate-limited /api/rider/verify-pickup endpoint.
-    const riderPickupMatch=url.pathname.match(/^\\/api\\/orders\\/([^/]+)\\/pickup-verify$/);
+    const riderPickupMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
     if(riderPickupMatch && request.method==="POST"){
       return response({
         success:false,
