@@ -490,68 +490,43 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-            var secondaryEmailFromPhone: String? = null
-            val resolvedEmail = if (cleanId.contains("@")) {
-                if (!SecurityUtils.isValidEmail(cleanId)) {
+            val activeIdentifier = when {
+                cleanId.contains("@") -> {
+                    if (!SecurityUtils.isValidEmail(cleanId)) {
+                        _uiState.update {
+                            it.copy(
+                                isAuthLoading = false,
+                                authError = "Please enter a valid email address (e.g. rider@gmail.com)."
+                            )
+                        }
+                        return@launch
+                    }
+                    cleanId.lowercase()
+                }
+                SecurityUtils.isValidIndianMobile(cleanId) -> cleanId.filter { it.isDigit() }.takeLast(10)
+                else -> {
                     _uiState.update {
                         it.copy(
                             isAuthLoading = false,
-                            authError = "Please enter a valid email address (e.g. rider@gmail.com)."
+                            authError = "Enter a valid email address or 10-digit registered mobile number."
                         )
                     }
                     return@launch
                 }
-                cleanId.lowercase()
-            } else if (SecurityUtils.isValidIndianMobile(cleanId)) {
-                val digits = cleanId.filter { it.isDigit() }.takeLast(10)
-                val remoteEmail = repo.lookupEmailByPhone(digits)
-                val localEmail = authPrefs.resolveEmailForPhone(digits)
-                if (!remoteEmail.isNullOrBlank() && !localEmail.isNullOrBlank() && !remoteEmail.equals(localEmail, ignoreCase = true)) {
-                    secondaryEmailFromPhone = localEmail
-                }
-                remoteEmail ?: localEmail
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = "Enter a valid email address or 10-digit registered mobile number."
-                    )
-                }
-                return@launch
-            }
-
-            if (resolvedEmail.isNullOrBlank()) {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = "Mobile number not found locally. Please sign in with your registered email once."
-                    )
-                }
-                return@launch
             }
 
             sessionUnlockedInProcess = true
-            var activeEmail = resolvedEmail
-            var result = repo.signIn(activeEmail, cleanPassword)
+            var result = repo.signIn(activeIdentifier, cleanPassword)
 
             // Recover cleanly if pasted password had accidental leading/trailing spaces
             val trimmedPassword = cleanPassword.trim()
             if (result.isFailure && trimmedPassword != cleanPassword && trimmedPassword.length >= 6) {
-                result = repo.signIn(activeEmail, trimmedPassword)
-            }
-
-            // If phone lookup had a secondary email mapping and primary failed, try the secondary once
-            if (result.isFailure && !secondaryEmailFromPhone.isNullOrBlank()) {
-                val retry = repo.signIn(secondaryEmailFromPhone, trimmedPassword.ifEmpty { cleanPassword })
-                if (retry.isSuccess) {
-                    activeEmail = secondaryEmailFromPhone
-                    result = retry
-                }
+                result = repo.signIn(activeIdentifier, trimmedPassword)
             }
 
             result.onSuccess {
                 rateLimiter.resetBruteForce("auth_login")
-                authPrefs.saveLoginPreference(activeEmail, rememberMe)
+                authPrefs.saveLoginPreference(activeIdentifier, rememberMe)
             }.onFailure { err ->
                 sessionUnlockedInProcess = false
                 val (locked, remaining, lockSec) = rateLimiter.recordBruteForceFailure(
@@ -585,12 +560,9 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         rateLimiter.recordAction("password_reset")
         viewModelScope.launch {
             _uiState.update { it.copy(isResetLoading = true, resetMessage = null, authError = null) }
-            val resolvedEmail = if (cleanId.contains("@")) {
-                cleanId
-            } else if (SecurityUtils.isValidIndianMobile(cleanId)) {
-                val digits = cleanId.filter { it.isDigit() }.takeLast(10)
-                authPrefs.resolveEmailForPhone(digits) ?: repo.lookupEmailByPhone(digits)
-            } else null
+            val resolvedEmail = cleanId.takeIf {
+                it.contains("@") && SecurityUtils.isValidEmail(it)
+            }
 
             if (resolvedEmail.isNullOrBlank()) {
                 _uiState.update {
@@ -607,7 +579,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isResetLoading = false,
-                            resetMessage = "Password reset link sent to $resolvedEmail. Check inbox or spam."
+                            resetMessage = "Password reset request sent to Admin support. Wait for Admin to verify your rider account."
                         )
                     }
                 }
