@@ -361,7 +361,7 @@ class CloudflareFleetRepository(context: Context) {
                 }
                 val user = CloudflareUser(
                     uid = uid,
-                    email = userObj.optString("email").ifBlank { email.trim() },
+                    email = userObj.optString("email").ifBlank { identifier.trim() },
                     displayName = userObj.optString("name")
                 )
                 engine.setAuthenticatedSession(token, user)
