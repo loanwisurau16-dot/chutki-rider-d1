@@ -1639,31 +1639,35 @@ if (
       .map(b => b.toString(16).padStart(2, "0"))
       .join("");
 
-    const recentAttempts = await env.DB.prepare(`
-      SELECT COUNT(*) AS attempts
-      FROM rider_security_logs
-      WHERE rider_id = ?
-        AND order_id = ?
-        AND event_type = 'PICKUP_CODE_ATTEMPT'
-        AND result = 'FAILED'
-        AND created_at >= datetime('now', '-15 minutes')
-    `).bind(authResult.user.id, orderId).first();
-
-    if (Number(recentAttempts?.attempts || 0) >= 5) {
-      return response({
-        success: false,
-        message: "Too many incorrect pickup codes. Try again after 15 minutes."
-      }, 429);
-    }
-
     const now = new Date().toISOString();
 
     if (submittedHash !== order.pickup_code_hash) {
-      await env.DB.prepare(`
+      const failedAttempt = await env.DB.prepare(`
         INSERT INTO rider_security_logs
         (id, rider_id, order_id, event_type, attempted_action, result, created_at)
-        VALUES (?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'FAILED', ?)
-      `).bind(crypto.randomUUID(), authResult.user.id, orderId, now).run();
+        SELECT ?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'FAILED', CURRENT_TIMESTAMP
+        WHERE (
+          SELECT COUNT(*) FROM rider_security_logs
+          WHERE rider_id = ?
+            AND order_id = ?
+            AND event_type = 'PICKUP_CODE_ATTEMPT'
+            AND result = 'FAILED'
+            AND created_at >= datetime('now', '-15 minutes')
+        ) < 5
+      `).bind(
+        crypto.randomUUID(),
+        authResult.user.id,
+        orderId,
+        authResult.user.id,
+        orderId
+      ).run();
+
+      if (failedAttempt.meta.changes !== 1) {
+        return response({
+          success: false,
+          message: "Too many incorrect pickup codes. Try again after 15 minutes."
+        }, 429);
+      }
 
       return response({
         success: false,
@@ -1714,8 +1718,8 @@ if (
       env.DB.prepare(`
         INSERT INTO rider_security_logs
         (id, rider_id, order_id, event_type, attempted_action, result, created_at)
-        VALUES (?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'SUCCESS', ?)
-      `).bind(crypto.randomUUID(), authResult.user.id, orderId, now)
+        VALUES (?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'SUCCESS', CURRENT_TIMESTAMP)
+      `).bind(crypto.randomUUID(), authResult.user.id, orderId)
     ]);
 
     return response({
