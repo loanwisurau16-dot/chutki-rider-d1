@@ -182,7 +182,6 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
     private var prevActiveCount: Int? = null
 
     private val timedOutTrips = mutableSetOf<String>()
-    private val pickupGuards = mutableMapOf<String, BruteForceGuard>()
     private val pinGuards = mutableMapOf<String, BruteForceGuard>()
     private val pickupInitialDist = mutableMapOf<String, Double>()
     private val alertThrottleTs = mutableMapOf<String, Long>()
