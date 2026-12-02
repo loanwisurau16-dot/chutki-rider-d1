@@ -38,7 +38,9 @@ jobs:
           grep -q '^CLOUDFLARE_API_BASE_URL=https://chutki-api.nurhussainpramanik15.workers.dev$' .env.example
 
       - name: Check Worker JavaScript syntax
-        run: node --check cloudflare-backend/src/index.js
+        run: |
+          node --check cloudflare-backend/src/index.js
+          node --check cloudflare-backend/src/customer-email-auth.js
 
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon
