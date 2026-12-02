@@ -463,6 +463,61 @@ export default {
   });
 }
 
+// ADMIN: UPDATE RIDER PROFILE AND OPERATIONAL APPROVAL IN D1.
+if (url.pathname === "/api/admin/riders/update" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+
+  try {
+    const body = await request.json();
+    const riderId = String(body.riderId || "").trim();
+    if (!riderId || typeof body.approved !== "boolean" ||
+        typeof body.suspended !== "boolean") {
+      return response({ success: false, message: "riderId, approved and suspended are required" }, 400);
+    }
+
+    const rider = await env.DB.prepare(
+      "SELECT id FROM users WHERE id = ? AND role = 'rider' LIMIT 1"
+    ).bind(riderId).first();
+    if (!rider) return response({ success: false, message: "Rider account not found" }, 404);
+
+    const name = String(body.name || "").trim().slice(0, 100);
+    const phone = String(body.phone || "").replace(/[^0-9+]/g, "").slice(0, 20);
+    const vehicle = String(body.vehicle || "").trim().slice(0, 80);
+    const upiId = String(body.upiId || "").trim().slice(0, 120);
+    const adminNote = String(body.adminNote || "").trim().slice(0, 500);
+    const approved = body.approved ? 1 : 0;
+    const suspended = body.suspended ? 1 : 0;
+    const online = suspended ? 0 : (body.online === true ? 1 : 0);
+
+    const result = await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE users SET name = ?, phone = ? WHERE id = ? AND role = 'rider'"
+      ).bind(name, phone, riderId),
+      env.DB.prepare(
+        "UPDATE rider_profiles SET vehicle_type = ?, upi_id = ?, approved = ?, online = ?, suspended = ?, admin_note = ?, updated_at = CURRENT_TIMESTAMP WHERE rider_id = ?"
+      ).bind(vehicle, upiId, approved, online, suspended, adminNote, riderId)
+    ]);
+
+    if (!result?.[0]?.success || !result?.[1]?.success ||
+        (result?.[1]?.meta && result[1].meta.changes === 0)) {
+      return response({ success: false, message: "Rider profile update was not applied" }, 500);
+    }
+
+    return response({
+      success: true,
+      message: approved
+        ? "Rider approved and profile saved in Cloudflare D1."
+        : "Rider approval updated and profile saved in Cloudflare D1.",
+      rider: { id: riderId, approved: approved === 1, online: online === 1, suspended: suspended === 1 }
+    });
+  } catch (error) {
+    return response({ success: false, message: "Could not update rider profile" }, 500);
+  }
+}
+
 // ADMIN: RESET RIDER PASSWORD. The new password is supplied by the Admin,
 // hashed with the same PBKDF2 format as login, and never returned by the API.
 if (url.pathname === "/api/admin/riders/reset-password" && request.method === "POST") {
