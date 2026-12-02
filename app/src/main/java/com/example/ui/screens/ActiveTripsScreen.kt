@@ -681,7 +681,8 @@ private fun ActiveMultiStoreTripCard(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 storeStops.forEachIndexed { idx, stop ->
                     val isCurrent = !allStoresPickedUp && idx == currentActiveIndex
-                    val stopPickupCode = SecurityUtils.getDisplayablePickupCode(stop.order)
+                    // Pickup codes are store-issued and must never be derived or displayed from order data.
+                    val stopPickupCode: String? = null
                     when {
                         stop.isPickedUp -> {
                             Box(
