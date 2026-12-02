@@ -25,8 +25,15 @@ class OrderQrParserTest {
     }
 
     @Test
-    fun `pickup QR supports orderId-only QR with displayable fallback code`() {
-        val res = OrderQrParser.resolveForPickup("-O998877", expectedOrderId = "-O998877", fallbackDisplayPickupCode = "5192")
+    fun `pickup QR rejects orderId-only QR when no server-issued code is present`() {
+        val res = OrderQrParser.resolveForPickup("-O998877", expectedOrderId = "-O998877", fallbackDisplayPickupCode = null)
+        assertTrue(res is QrResolveResult.Error)
+        assertTrue((res as QrResolveResult.Error).message.contains("No valid 4-digit"))
+    }
+
+    @Test
+    fun `pickup QR accepts standalone store-issued four digit code`() {
+        val res = OrderQrParser.resolveForPickup("5192", expectedOrderId = "-O998877", fallbackDisplayPickupCode = null)
         assertTrue(res is QrResolveResult.Success)
         assertEquals("5192", (res as QrResolveResult.Success).code)
     }
