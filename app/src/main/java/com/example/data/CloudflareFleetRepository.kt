@@ -660,10 +660,13 @@ class CloudflareFleetRepository(context: Context) {
         uid: String,
         lat: Double?,
         lng: Double?,
-        accuracy: Int?
+        accuracy: Int?,
+        pickupCode: String
     ) {
-        val resolvedCode = SecurityUtils.getDisplayablePickupCode(order)
-            ?: throw IllegalStateException("Pickup confirmation code is unavailable.")
+        val resolvedCode = pickupCode.trim()
+        require(Regex("^\\d{4}$").matches(resolvedCode)) {
+            "Enter the 4-digit code provided by Store staff."
+        }
         val payload = JSONObject()
             .put("order_id", order.orderId)
             .put("pickup_code", resolvedCode)
