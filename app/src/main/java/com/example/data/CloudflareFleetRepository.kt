@@ -347,6 +347,8 @@ class CloudflareFleetRepository(context: Context) {
         engine.ensureStarted()
         val payload = JSONObject()
             .put("identifier", identifier.trim())
+            // Backward compatibility with the currently deployed Worker, which reads "email".
+            .put("email", identifier.trim().lowercase())
             .put("password", password)
         return engine.requestJson("POST", "/api/auth/login", payload, requireAuth = false)
             .mapCatching { root ->
