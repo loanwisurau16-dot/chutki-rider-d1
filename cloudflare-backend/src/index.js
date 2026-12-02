@@ -1513,9 +1513,8 @@ if (
 
     const now = new Date().toISOString();
 
-let pickupHash = 0;
-for (const ch of orderId) pickupHash = (Math.imul(pickupHash, 31) + ch.charCodeAt(0)) | 0;
-const pickupCode = String((pickupHash === -2147483648 ? 0 : Math.abs(pickupHash)) % 9000 + 1000);
+const randomPickupValue = crypto.getRandomValues(new Uint32Array(1))[0];
+const pickupCode = String((randomPickupValue % 9000) + 1000);
 
 const hashBuffer = await crypto.subtle.digest(
   "SHA-256",
@@ -1640,25 +1639,51 @@ if (
       .map(b => b.toString(16).padStart(2, "0"))
       .join("");
 
+    const recentAttempts = await env.DB.prepare(`
+      SELECT COUNT(*) AS attempts
+      FROM rider_security_logs
+      WHERE rider_id = ?
+        AND order_id = ?
+        AND event_type = 'PICKUP_CODE_ATTEMPT'
+        AND result = 'FAILED'
+        AND created_at >= datetime('now', '-15 minutes')
+    `).bind(authResult.user.id, orderId).first();
+
+    if (Number(recentAttempts?.attempts || 0) >= 5) {
+      return response({
+        success: false,
+        message: "Too many incorrect pickup codes. Try again after 15 minutes."
+      }, 429);
+    }
+
+    const now = new Date().toISOString();
+
     if (submittedHash !== order.pickup_code_hash) {
+      await env.DB.prepare(`
+        INSERT INTO rider_security_logs
+        (id, rider_id, order_id, event_type, attempted_action, result, created_at)
+        VALUES (?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'FAILED', ?)
+      `).bind(crypto.randomUUID(), authResult.user.id, orderId, now).run();
+
       return response({
         success: false,
         message: "Incorrect pickup code"
       }, 403);
     }
 
-    const now = new Date().toISOString();
-
     const update = await env.DB.prepare(`
       UPDATE orders
       SET status = 'picked_up',
           pickup_code_hash = NULL,
+          pickup_verified_at = ?,
+          cancellation_locked = 1,
           updated_at = ?
       WHERE id = ?
         AND rider_id = ?
         AND status = 'ready_for_pickup'
         AND pickup_code_hash = ?
     `).bind(
+      now,
       now,
       orderId,
       authResult.user.id,
@@ -1672,19 +1697,26 @@ if (
       }, 409);
     }
 
-    await env.DB.prepare(`
-      INSERT INTO order_events
-      (id, order_id, actor_id, old_status, new_status, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).bind(
-      crypto.randomUUID(),
-      orderId,
-      authResult.user.id,
-      "ready_for_pickup",
-      "picked_up",
-      "Pickup code verified by rider",
-      now
-    ).run();
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO order_events
+        (id, order_id, actor_id, old_status, new_status, note, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        crypto.randomUUID(),
+        orderId,
+        authResult.user.id,
+        "ready_for_pickup",
+        "picked_up",
+        "Pickup code verified by rider",
+        now
+      ),
+      env.DB.prepare(`
+        INSERT INTO rider_security_logs
+        (id, rider_id, order_id, event_type, attempted_action, result, created_at)
+        VALUES (?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'SUCCESS', ?)
+      `).bind(crypto.randomUUID(), authResult.user.id, orderId, now)
+    ]);
 
     return response({
       success: true,
@@ -2929,29 +2961,15 @@ if (
     }
 
 
-    // Original Rider app pickup verification route. The 4-digit code is deterministic from order ID,
-    // matching the app's SecurityUtils.getStorePickupCode; only its SHA-256 hash is stored in D1.
-    const riderPickupMatch=url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
+    // Deprecated legacy pickup route. All riders must use the hashed,
+    // rate-limited /api/rider/verify-pickup endpoint.
+    const riderPickupMatch=url.pathname.match(/^\\/api\\/orders\\/([^/]+)\\/pickup-verify$/);
     if(riderPickupMatch && request.method==="POST"){
-      const a=await getAuthUser(request,env); if(a.error)return a.error;
-      const role=checkRole(a.user,["rider"]); if(role)return role;
-      const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
-      const id=decodeURIComponent(riderPickupMatch[1]),b=await request.json().catch(()=>({}));
-      const codeValue=String(b.pickupCode||"").trim();
-      if(!/^\d{4}$/.test(codeValue))return response({success:false,message:"4-digit store pickup code required"},400);
-      let h=0;for(const ch of id)h=(Math.imul(h,31)+ch.charCodeAt(0))|0;
-      const expected=String((h===-2147483648?0:Math.abs(h))%9000+1000);
-      if(codeValue!==expected)return response({success:false,message:"Incorrect pickup code"},403);
-      const order=await env.DB.prepare("SELECT id,status,rider_id FROM orders WHERE id=? AND rider_id=?").bind(id,a.user.id).first();
-      if(!order)return response({success:false,message:"Order is not assigned to this rider"},403);
-      if(order.status!=="ready_for_pickup")return response({success:false,message:"Order is not ready for pickup"},409);
-      const now=new Date(Number(b.timestamp)||Date.now()).toISOString(),expiry=new Date(Number(b.deliveryOtpExpiresAt)||Date.now()+86400000).toISOString();
-      const upd=await env.DB.prepare("UPDATE orders SET status='picked_up',pickup_code_hash=NULL,pickup_verified_at=?,cancellation_locked=1,delivery_otp_expires_at=?,updated_at=? WHERE id=? AND rider_id=? AND status='ready_for_pickup'").bind(now,expiry,now,id,a.user.id).run();
-      if(upd.meta.changes!==1)return response({success:false,message:"Order changed; refresh and retry"},409);
-      await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,"ready_for_pickup","picked_up","4-digit pickup code verified by Rider app",now).run();
-      return response({success:true,message:"Pickup verified and order locked",orderId:id,status:"picked_up"});
+      return response({
+        success:false,
+        message:"This pickup verification endpoint is retired. Update the Rider app."
+      },410);
     }
-
 
 
 
