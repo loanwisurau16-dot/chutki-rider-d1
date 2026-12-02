@@ -1,6 +1,6 @@
 name = "chutki-api"
 main = "src/index.js"
-compatibility_date = "2025-02-01"
+compatibility_date = "2026-11-27"
 
 # Canonical production Worker and existing production D1 database.
 # Deploy only after CI and endpoint compatibility tests pass.
@@ -11,3 +11,5 @@ database_id = "abcb8897-0059-4a36-be4b-7ad661c0f71b"
 
 [vars]
 ALLOWED_ORIGINS = ""
+GOOGLE_CLIENT_ID = "396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com"
+# RESEND_FROM and CUSTOMER_APP_URL are intentionally unset until a verified sender domain and customer web URL exist.
