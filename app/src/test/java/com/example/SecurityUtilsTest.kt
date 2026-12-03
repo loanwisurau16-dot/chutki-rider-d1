@@ -29,19 +29,6 @@ class SecurityUtilsTest {
     }
 
     @Test
-    fun `getStorePickupCode uses explicit pickupOtp when present and deterministic fallback otherwise`() {
-        val withOtp = OrderRecord(orderId = "ord_abc", pickupOtp = "9182")
-        assertEquals("9182", SecurityUtils.getStorePickupCode(withOtp, "ord_abc"))
-
-        val withoutOtp = OrderRecord(orderId = "ord_abc")
-        val code1 = SecurityUtils.getStorePickupCode(withoutOtp, "ord_abc")
-        val code2 = SecurityUtils.getStorePickupCode(withoutOtp, "ord_abc")
-        assertEquals(4, code1.length)
-        assertEquals(code1, code2)
-        assertTrue(code1.toInt() in 1000..9999)
-    }
-
-    @Test
     fun `validateSettlementUtr rejects fake and duplicate UTRs`() {
         val existing = listOf(SettlementRecord(utr = "412893471923"))
         assertFalse(SecurityUtils.validateSettlementUtr("12345", existing).valid)
@@ -50,19 +37,6 @@ class SecurityUtilsTest {
         assertFalse(SecurityUtils.validateSettlementUtr("000012345678", existing).valid)
         assertFalse(SecurityUtils.validateSettlementUtr("412893471923", existing).valid)
         assertTrue(SecurityUtils.validateSettlementUtr("512893471924", existing).valid)
-    }
-
-    @Test
-    fun `getDisplayablePickupCode shows explicit or deterministic code and hides hash-only OTP`() {
-        val explicit = OrderRecord(orderId = "ord_101", pickupOtp = "4829")
-        assertEquals("4829", SecurityUtils.getDisplayablePickupCode(explicit))
-
-        val fallback = OrderRecord(orderId = "ord_102")
-        val fallbackCode = SecurityUtils.getDisplayablePickupCode(fallback)
-        assertEquals(SecurityUtils.getStorePickupCode(fallback, "ord_102"), fallbackCode)
-
-        val hashOnly = OrderRecord(orderId = "ord_103", pickupOtpHash = "abcd1234hash")
-        assertEquals(null, SecurityUtils.getDisplayablePickupCode(hashOnly))
     }
 
     @Test

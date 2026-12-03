@@ -1,7 +1,6 @@
 package com.example.data
 
 import java.security.MessageDigest
-import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -68,30 +67,6 @@ object SecurityUtils {
     fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
-    }
-
-    fun getStorePickupCode(order: OrderRecord?, orderId: String): String {
-        val explicit = order?.pickupOtp?.trim()
-        if (!explicit.isNullOrBlank()) return explicit
-        var hash = 0
-        for (ch in orderId) {
-            hash = (hash shl 5) - hash + ch.code
-        }
-        val positiveMod = if (hash == Int.MIN_VALUE) 0 else abs(hash) % 9000
-        return (positiveMod + 1000).toString()
-    }
-
-    /**
-     * Returns the 4-digit store pickup code to display to the rider:
-     * - Explicit `pickupOtp` / `pickupCode` from the backend when present
-     * - `null` when only an irreversible `pickupOtpHash` is stored on the order
-     * - Deterministic 4-digit fallback code matching [getStorePickupCode] otherwise
-     */
-    fun getDisplayablePickupCode(order: OrderRecord): String? {
-        val explicit = order.pickupOtp?.trim()
-        if (!explicit.isNullOrBlank()) return explicit
-        if (!order.pickupOtpHash.isNullOrBlank()) return null
-        return getStorePickupCode(order, order.orderId)
     }
 
     fun calculateDistanceKm(lat1: Double?, lon1: Double?, lat2: Double?, lon2: Double?): Double? {

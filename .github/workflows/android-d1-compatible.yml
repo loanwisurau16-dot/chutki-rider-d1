@@ -1,0 +1,71 @@
+name: Android APK Build
+
+on:
+  push:
+    branches: [d1-production-compatibility]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools platforms;android-36 build-tools;36.0.0
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Verify backend URL configuration
+        run: |
+          grep -q '^CLOUDFLARE_API_BASE_URL=https://chutki-api.nurhussainpramanik15.workers.dev$' .env.example
+
+      - name: Check Worker JavaScript syntax
+        run: |
+          node --check cloudflare-backend/src/index.js
+          node --check cloudflare-backend/src/customer-email-auth.js
+
+      - name: Run unit tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      # The project uses a custom debugConfig pointing at <repo>/debug.keystore.
+      # Generate a throwaway CI-only key; never commit or reuse it for release signing.
+      - name: Generate CI debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=CI,C=US"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon
+
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chutki-Rider-D1-Compatible-Debug-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -1,16 +1,15 @@
-name = "chutki-rider-api"
+name = "chutki-api"
 main = "src/index.js"
-compatibility_date = "2025-02-01"
+compatibility_date = "2026-11-27"
 
-# Shared existing production D1 database.
-# This config is for the separate chutki-rider-api Worker; do not deploy it over
-# the existing chutki-api Worker without first verifying API compatibility.
+# Canonical production Worker and existing production D1 database.
+# Deploy only after CI and endpoint compatibility tests pass.
 [[d1_databases]]
 binding = "DB"
 database_name = "chutki-production"
 database_id = "abcb8897-0059-4a36-be4b-7ad661c0f71b"
 
 [vars]
-# Optional comma-separated list of allowed web origins for admin/web CORS.
-# Native Android OkHttp requests do not send an Origin header.
 ALLOWED_ORIGINS = ""
+GOOGLE_CLIENT_ID = "396740286096-qpdnc5g4ja1jv7p7i04dns4or9dvpc3n.apps.googleusercontent.com"
+# RESEND_FROM and CUSTOMER_APP_URL are intentionally unset until a verified sender domain and customer web URL exist.

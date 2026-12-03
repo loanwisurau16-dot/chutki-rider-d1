@@ -207,7 +207,7 @@ class CloudflareFleetRepository(context: Context) {
                 backendConnected.value = false
                 return
             }
-            val result = requestJson("GET", "/api/public/settings", body = null, requireAuth = false)
+            val result = requestJson("GET", "/api/public-settings", body = null, requireAuth = false)
             result.onSuccess { root ->
                 backendConnected.value = true
                 val settingsObj = root.optJSONObject("settings") ?: root
@@ -343,22 +343,27 @@ class CloudflareFleetRepository(context: Context) {
             .distinctUntilChanged()
     }
 
-    suspend fun signIn(email: String, password: String): Result<CloudflareUser> {
+    suspend fun signIn(identifier: String, password: String): Result<CloudflareUser> {
         engine.ensureStarted()
         val payload = JSONObject()
-            .put("email", email.trim())
+            .put("identifier", identifier.trim())
+            // Backward compatibility with the currently deployed Worker, which reads "email".
+            .put("email", identifier.trim().lowercase())
             .put("password", password)
         return engine.requestJson("POST", "/api/auth/login", payload, requireAuth = false)
             .mapCatching { root ->
                 val token = root.optString("token").trim()
                 val userObj = root.optJSONObject("user") ?: root.optJSONObject("rider") ?: root
+                if (userObj.optString("role") != "rider") {
+                    throw IllegalStateException("This account is not a Rider account.")
+                }
                 val uid = userObj.optString("uid").ifBlank { userObj.optString("id") }
                 if (token.isBlank() || uid.isBlank()) {
                     throw IllegalStateException("Invalid login response from Cloudflare Worker.")
                 }
                 val user = CloudflareUser(
                     uid = uid,
-                    email = userObj.optString("email").ifBlank { email.trim() },
+                    email = userObj.optString("email").ifBlank { identifier.trim() },
                     displayName = userObj.optString("name")
                 )
                 engine.setAuthenticatedSession(token, user)
@@ -438,17 +443,6 @@ class CloudflareFleetRepository(context: Context) {
         return engine.requestJson("POST", "/api/auth/forgot-password", payload, requireAuth = false)
             .map { Unit }
             .recoverCatching { throw IllegalStateException(mapAuthError(it), it) }
-    }
-
-    suspend fun lookupEmailByPhone(phoneDigits: String): String? {
-        val digits = phoneDigits.filter { it.isDigit() }.takeLast(10)
-        if (digits.length != 10) return null
-        val encoded = URLEncoder.encode(digits, "UTF-8")
-        return engine.requestJson("GET", "/api/auth/lookup-phone?phone=$encoded", requireAuth = false)
-            .getOrNull()
-            ?.optString("email")
-            ?.trim()
-            ?.takeIf { it.contains("@") }
     }
 
     suspend fun signOut(uid: String?) {
@@ -668,22 +662,22 @@ class CloudflareFleetRepository(context: Context) {
         uid: String,
         lat: Double?,
         lng: Double?,
-        accuracy: Int?
+        accuracy: Int?,
+        pickupCode: String
     ) {
-        val now = System.currentTimeMillis()
-        val resolvedCode = SecurityUtils.getDisplayablePickupCode(order)
+        val resolvedCode = pickupCode.trim()
+        require(Regex("^\\d{4}$").matches(resolvedCode)) {
+            "Enter the 4-digit code provided by Store staff."
+        }
         val payload = JSONObject()
-            .put("riderUid", uid)
-            .put("pickupCode", resolvedCode ?: JSONObject.NULL)
-            .put("deliveryOtpExpiresAt", order.deliveryOtpExpiresAt ?: (now + 24L * 3600L * 1000L))
-            .put("timestamp", now)
+            .put("order_id", order.orderId)
+            .put("pickup_code", resolvedCode)
         if (lat != null && lng != null) {
-            payload.put("lat", lat)
-            payload.put("lng", lng)
+            payload.put("latitude", lat)
+            payload.put("longitude", lng)
             if (accuracy != null) payload.put("accuracy", accuracy)
         }
-        val encodedId = URLEncoder.encode(order.orderId, "UTF-8")
-        engine.requestJson("POST", "/api/orders/$encodedId/pickup-verify", payload).getOrThrow()
+        engine.requestJson("POST", "/api/rider/verify-pickup", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 

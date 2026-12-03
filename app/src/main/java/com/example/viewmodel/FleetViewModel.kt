@@ -182,7 +182,6 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
     private var prevActiveCount: Int? = null
 
     private val timedOutTrips = mutableSetOf<String>()
-    private val pickupGuards = mutableMapOf<String, BruteForceGuard>()
     private val pinGuards = mutableMapOf<String, BruteForceGuard>()
     private val pickupInitialDist = mutableMapOf<String, Double>()
     private val alertThrottleTs = mutableMapOf<String, Long>()
@@ -490,68 +489,43 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isAuthLoading = true, authError = null) }
-            var secondaryEmailFromPhone: String? = null
-            val resolvedEmail = if (cleanId.contains("@")) {
-                if (!SecurityUtils.isValidEmail(cleanId)) {
+            val activeIdentifier = when {
+                cleanId.contains("@") -> {
+                    if (!SecurityUtils.isValidEmail(cleanId)) {
+                        _uiState.update {
+                            it.copy(
+                                isAuthLoading = false,
+                                authError = "Please enter a valid email address (e.g. rider@gmail.com)."
+                            )
+                        }
+                        return@launch
+                    }
+                    cleanId.lowercase()
+                }
+                SecurityUtils.isValidIndianMobile(cleanId) -> cleanId.filter { it.isDigit() }.takeLast(10)
+                else -> {
                     _uiState.update {
                         it.copy(
                             isAuthLoading = false,
-                            authError = "Please enter a valid email address (e.g. rider@gmail.com)."
+                            authError = "Enter a valid email address or 10-digit registered mobile number."
                         )
                     }
                     return@launch
                 }
-                cleanId.lowercase()
-            } else if (SecurityUtils.isValidIndianMobile(cleanId)) {
-                val digits = cleanId.filter { it.isDigit() }.takeLast(10)
-                val remoteEmail = repo.lookupEmailByPhone(digits)
-                val localEmail = authPrefs.resolveEmailForPhone(digits)
-                if (!remoteEmail.isNullOrBlank() && !localEmail.isNullOrBlank() && !remoteEmail.equals(localEmail, ignoreCase = true)) {
-                    secondaryEmailFromPhone = localEmail
-                }
-                remoteEmail ?: localEmail
-            } else {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = "Enter a valid email address or 10-digit registered mobile number."
-                    )
-                }
-                return@launch
-            }
-
-            if (resolvedEmail.isNullOrBlank()) {
-                _uiState.update {
-                    it.copy(
-                        isAuthLoading = false,
-                        authError = "Mobile number not found locally. Please sign in with your registered email once."
-                    )
-                }
-                return@launch
             }
 
             sessionUnlockedInProcess = true
-            var activeEmail = resolvedEmail
-            var result = repo.signIn(activeEmail, cleanPassword)
+            var result = repo.signIn(activeIdentifier, cleanPassword)
 
             // Recover cleanly if pasted password had accidental leading/trailing spaces
             val trimmedPassword = cleanPassword.trim()
             if (result.isFailure && trimmedPassword != cleanPassword && trimmedPassword.length >= 6) {
-                result = repo.signIn(activeEmail, trimmedPassword)
-            }
-
-            // If phone lookup had a secondary email mapping and primary failed, try the secondary once
-            if (result.isFailure && !secondaryEmailFromPhone.isNullOrBlank()) {
-                val retry = repo.signIn(secondaryEmailFromPhone, trimmedPassword.ifEmpty { cleanPassword })
-                if (retry.isSuccess) {
-                    activeEmail = secondaryEmailFromPhone
-                    result = retry
-                }
+                result = repo.signIn(activeIdentifier, trimmedPassword)
             }
 
             result.onSuccess {
                 rateLimiter.resetBruteForce("auth_login")
-                authPrefs.saveLoginPreference(activeEmail, rememberMe)
+                authPrefs.saveLoginPreference(activeIdentifier, rememberMe)
             }.onFailure { err ->
                 sessionUnlockedInProcess = false
                 val (locked, remaining, lockSec) = rateLimiter.recordBruteForceFailure(
@@ -585,12 +559,9 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         rateLimiter.recordAction("password_reset")
         viewModelScope.launch {
             _uiState.update { it.copy(isResetLoading = true, resetMessage = null, authError = null) }
-            val resolvedEmail = if (cleanId.contains("@")) {
-                cleanId
-            } else if (SecurityUtils.isValidIndianMobile(cleanId)) {
-                val digits = cleanId.filter { it.isDigit() }.takeLast(10)
-                authPrefs.resolveEmailForPhone(digits) ?: repo.lookupEmailByPhone(digits)
-            } else null
+            val resolvedEmail = cleanId.takeIf {
+                it.contains("@") && SecurityUtils.isValidEmail(it)
+            }
 
             if (resolvedEmail.isNullOrBlank()) {
                 _uiState.update {
@@ -607,7 +578,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isResetLoading = false,
-                            resetMessage = "Password reset link sent to $resolvedEmail. Check inbox or spam."
+                            resetMessage = "Password reset request sent to Admin support. Wait for Admin to verify your rider account."
                         )
                     }
                 }
@@ -1441,13 +1412,12 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Restaurant has not marked this order Ready for Pickup yet!", ToastType.DANGER)
             return
         }
-        val displayCode = SecurityUtils.getDisplayablePickupCode(order)
         _uiState.update {
             it.copy(
                 activeModal = ActiveModal.PickupVerify(
                     orderId = orderId,
                     storeName = storeName,
-                    pickupCode = displayCode,
+                    pickupCode = null,
                     openScannerImmediately = openScannerImmediately,
                     initialOtp = initialOtp
                 )
@@ -1477,33 +1447,9 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Restaurant has not marked this order Ready for Pickup yet!", ToastType.DANGER)
             return
         }
-        val guard = pickupGuards.getOrPut(orderId) { BruteForceGuard() }
-        val now = System.currentTimeMillis()
-        if (now < guard.lockedUntilMs) {
-            val sec = ((guard.lockedUntilMs - now) / 1000L + 1).toInt()
-            showToast("Too many wrong Pickup OTP attempts! Wait ${sec}s.", ToastType.DANGER)
-            return
-        }
         val cleanOtp = enteredOtp.trim()
         if (!Regex("^\\d{4}$").matches(cleanOtp)) {
             showToast("Enter 4-digit Pickup OTP from Storekeeper!", ToastType.DANGER)
-            return
-        }
-        val matched = if (!order.pickupOtpHash.isNullOrBlank()) {
-            SecurityUtils.sha256Hex("${orderId}:$cleanOtp") == order.pickupOtpHash
-        } else {
-            cleanOtp == SecurityUtils.getStorePickupCode(order, orderId)
-        }
-        if (!matched) {
-            guard.fails += 1
-            repo.logSecurityEvent(uid, orderId, "PICKUP_OTP_FAILED", "Wrong Store Pickup OTP attempt #${guard.fails}", "BLOCKED")
-            if (guard.fails >= 3) {
-                guard.lockedUntilMs = now + 60_000L
-                guard.fails = 0
-                showToast("3 Wrong Pickup OTP Attempts! Locked 60s.", ToastType.DANGER)
-            } else {
-                showToast("Wrong Store Pickup OTP! (${3 - guard.fails} left)", ToastType.DANGER)
-            }
             return
         }
 
@@ -1511,7 +1457,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isModalBusy = true) }
             evaluateGpsRequirement()
             runCatching {
-                repo.verifyAndLockPickup(order, uid, state.riderLat, state.riderLng, state.riderAccuracy)
+                repo.verifyAndLockPickup(order, uid, state.riderLat, state.riderLng, state.riderAccuracy, cleanOtp)
             }.onSuccess {
                 closeModal()
                 showToast("Pickup Verified & Cancellation Lock Activated!", ToastType.SUCCESS)
@@ -1618,7 +1564,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     return "Restaurant has not marked Order #${matchedOrder.orderId.takeLast(6)} READY FOR PICKUP yet."
                 }
                 val storeName = state.stores[matchedOrder.restaurantId]?.name ?: "Store"
-                val code = parsed.bestPickupCode ?: SecurityUtils.getDisplayablePickupCode(matchedOrder)
+                val code = parsed.bestPickupCode
                 if (!code.isNullOrBlank() && Regex("^\\d{4}$").matches(code)) {
                     openPickupVerifyModal(matchedOrder.orderId, storeName, openScannerImmediately = false, initialOtp = code)
                     confirmPickupOtp(matchedOrder.orderId, code)
@@ -1662,24 +1608,24 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         // 3. QR has only a 4-digit OTP/PIN (no orderId) -> match against ready pickups or out-for-delivery trips
         val codeOnly = parsed.bestPickupCode ?: parsed.bestDeliveryPin
         if (!codeOnly.isNullOrBlank()) {
-            // Check ready-for-pickup orders first
-            for (trip in state.activeTrips) {
-                if (trip.orders.all { it.riderAccepted == true }) {
-                    val readyOrder = trip.orders.firstOrNull { o ->
-                        !SecurityUtils.isOrderPostPickupLocked(o) &&
-                            SecurityUtils.isOrderReadyForPickup(o) &&
-                            (
-                                (!o.pickupOtpHash.isNullOrBlank() && SecurityUtils.sha256Hex("${o.orderId}:$codeOnly") == o.pickupOtpHash) ||
-                                    (o.pickupOtpHash.isNullOrBlank() && codeOnly == SecurityUtils.getStorePickupCode(o, o.orderId))
-                                )
-                    }
-                    if (readyOrder != null) {
-                        val storeName = state.stores[readyOrder.restaurantId]?.name ?: "Store"
-                        openPickupVerifyModal(readyOrder.orderId, storeName, openScannerImmediately = false, initialOtp = codeOnly)
-                        confirmPickupOtp(readyOrder.orderId, codeOnly)
-                        return null
-                    }
+            // A standalone 4-digit pickup QR does not identify an order.
+            // Only auto-submit when exactly one eligible order is awaiting pickup.
+            val readyOrders = state.activeTrips
+                .filter { it.orders.all { order -> order.riderAccepted == true } }
+                .flatMap { it.orders }
+                .filter { order ->
+                    !SecurityUtils.isOrderPostPickupLocked(order) &&
+                        SecurityUtils.isOrderReadyForPickup(order)
                 }
+            if (readyOrders.size == 1) {
+                val readyOrder = readyOrders.single()
+                val storeName = state.stores[readyOrder.restaurantId]?.name ?: "Store"
+                openPickupVerifyModal(readyOrder.orderId, storeName, openScannerImmediately = false, initialOtp = codeOnly)
+                confirmPickupOtp(readyOrder.orderId, codeOnly)
+                return null
+            }
+            if (readyOrders.size > 1) {
+                return "Multiple orders are awaiting pickup. Scan a Store QR containing both the order ID and 4-digit pickup code."
             }
             // Check in-transit / picked-up trips for Delivery PIN match
             for (trip in state.activeTrips) {
