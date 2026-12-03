@@ -1715,7 +1715,7 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
     if (!store) return response({ success: false, message: "Active store not found" }, 403);
     const body = await request.json();
     const dataUrl = String(body.data_url || "");
-    const match = dataUrl.match(/^data:(image\\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/i);
+    const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/i);
     if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP image data is accepted" }, 400);
     const binary = atob(match[2]);
     if (binary.length < 1 || binary.length > 1400000) return response({ success: false, message: "Compressed image must be under 1.4 MB. Select a smaller photo." }, 413);
