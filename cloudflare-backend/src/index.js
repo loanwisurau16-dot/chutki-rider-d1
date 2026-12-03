@@ -1703,6 +1703,41 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
   }
 }
 
+// STORE PRODUCT IMAGES: compressed image bytes live in D1, not in product text rows.
+const imageMatch = url.pathname.match(/^\/api\/images\/([0-9a-f-]{36})$/i);
+if (url.pathname === "/api/store/images" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? AND status = 'active' LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Active store not found" }, 403);
+    const body = await request.json();
+    const dataUrl = String(body.data_url || "");
+    const match = dataUrl.match(/^data:(image\\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/i);
+    if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP image data is accepted" }, 400);
+    const binary = atob(match[2]);
+    if (binary.length < 1 || binary.length > 1400000) return response({ success: false, message: "Compressed image must be under 1.4 MB. Select a smaller photo." }, 413);
+    const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+    const imageId = crypto.randomUUID();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS product_images (id TEXT PRIMARY KEY, store_id TEXT NOT NULL, owner_id TEXT NOT NULL, content_type TEXT NOT NULL, data BLOB NOT NULL, byte_length INTEGER NOT NULL, created_at TEXT NOT NULL)").run();
+    await env.DB.prepare("INSERT INTO product_images (id,store_id,owner_id,content_type,data,byte_length,created_at) VALUES (?,?,?,?,?,?,?)")
+      .bind(imageId, store.id, authResult.user.id, match[1].toLowerCase(), bytes, bytes.length, new Date().toISOString()).run();
+    return response({ success: true, image_url: new URL("/api/images/" + imageId, url.origin).toString(), image_id: imageId, byte_length: bytes.length }, 201);
+  } catch (error) {
+    return response({ success: false, message: "Could not save image to D1" }, 500);
+  }
+}
+if (imageMatch && request.method === "GET") {
+  try {
+    const row = await env.DB.prepare("SELECT content_type,data,byte_length FROM product_images WHERE id = ? LIMIT 1").bind(imageMatch[1]).first();
+    if (!row || !row.data) return new Response("Not found", { status: 404 });
+    const headers = new Headers({ "Content-Type": row.content_type, "Content-Length": String(row.byte_length || row.data.byteLength), "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" });
+    return new Response(row.data, { status: 200, headers });
+  } catch { return new Response("Not found", { status: 404 }); }
+}
+
 // STORE: PRODUCT MANAGEMENT
 const productPath = url.pathname;
 const productPrefix = "/api/store/products";
