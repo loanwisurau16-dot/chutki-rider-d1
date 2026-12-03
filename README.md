@@ -20,3 +20,10 @@ View your app in AI Studio: https://ai.studio/apps/046b03db-84a9-423c-8fcc-1493a
 5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
 6. Run the app on an emulator or physical device
 7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+
+
+## Shared production backend
+- The canonical Worker is `chutki-api` and the shared D1 database is `chutki-production`.
+- Android Rider builds use `https://chutki-api.nurhussainpramanik15.workers.dev` from `.env.example`.
+- `cloudflare-backend/src/index.js` is kept as a synchronized source mirror of the canonical Worker in `Chutki-User-v1/cloudflare-worker/src/index.js`. Do not deploy a stale Rider-only Worker over the shared service.
+- `cloudflare-backend/schema.sql` is a read-only production schema snapshot from 2026-12-03. It is for reference/fresh environments only; never apply it to the populated production database.
