@@ -1730,13 +1730,50 @@ if (url.pathname === "/api/store/images" && request.method === "POST") {
     return response({ success: false, message: "Could not save image to D1" }, 500);
   }
 }
-if (imageMatch && request.method === "GET") {
+if (imageMatch && (request.method === "GET" || request.method === "HEAD")) {
   try {
     const row = await env.DB.prepare("SELECT content_type,data,byte_length FROM product_images WHERE id = ? LIMIT 1").bind(imageMatch[1]).first();
-    if (!row || !row.data) return new Response("Not found", { status: 404 });
-    const headers = new Headers({ "Content-Type": row.content_type, "Content-Length": String(row.byte_length || row.data.byteLength), "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff" });
-    return new Response(row.data, { status: 200, headers });
-  } catch { return new Response("Not found", { status: 404 }); }
+    if (!row || row.data == null) {
+      return new Response("Image not found", {
+        status: 404,
+        headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
+      });
+    }
+
+    // D1 BLOB values may be exposed as ArrayBuffer or a typed-array view.
+    // Normalize explicitly before constructing the binary HTTP response.
+    let imageBytes;
+    if (row.data instanceof ArrayBuffer) {
+      imageBytes = new Uint8Array(row.data);
+    } else if (ArrayBuffer.isView(row.data)) {
+      imageBytes = new Uint8Array(row.data.buffer, row.data.byteOffset, row.data.byteLength);
+    } else if (typeof row.data === "string") {
+      const binary = atob(row.data);
+      imageBytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+    } else {
+      throw new Error("Unsupported D1 image BLOB type");
+    }
+
+    if (!imageBytes.byteLength) throw new Error("Empty image BLOB");
+    const contentType = /^image\/(jpeg|png|webp)$/i.test(String(row.content_type || ""))
+      ? String(row.content_type).toLowerCase()
+      : "application/octet-stream";
+    const headers = new Headers({
+      "Content-Type": contentType,
+      "Content-Length": String(imageBytes.byteLength),
+      "Cache-Control": "public, max-age=300",
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Disposition": "inline"
+    });
+    return new Response(request.method === "HEAD" ? null : imageBytes, { status: 200, headers });
+  } catch (error) {
+    return new Response("Image delivery failed", {
+      status: 500,
+      headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
+    });
+  }
 }
 
 // STORE: PRODUCT MANAGEMENT
