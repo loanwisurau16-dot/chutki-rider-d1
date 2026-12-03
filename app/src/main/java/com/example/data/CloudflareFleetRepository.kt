@@ -121,6 +121,7 @@ class CloudflareFleetRepository(context: Context) {
 
         private var syncLoopJob: Job? = null
         private var publicSettingsJob: Job? = null
+        private val riderSyncMutex = kotlinx.coroutines.sync.Mutex()
 
         fun ensureStarted() {
             if (initialized) return
@@ -220,6 +221,17 @@ class CloudflareFleetRepository(context: Context) {
         }
 
         suspend fun fetchRiderSyncOnce(uid: String) {
+            // Scheduled polling and user-triggered refresh share one expensive D1 sync.
+            // Skip a duplicate refresh instead of stacking concurrent full snapshots.
+            if (!riderSyncMutex.tryLock()) return
+            try {
+                fetchRiderSyncLocked(uid)
+            } finally {
+                riderSyncMutex.unlock()
+            }
+        }
+
+        private suspend fun fetchRiderSyncLocked(uid: String) {
             val result = requestJson("GET", "/api/rider/sync", body = null, requireAuth = true)
             result.onSuccess { root ->
                 backendConnected.value = true
