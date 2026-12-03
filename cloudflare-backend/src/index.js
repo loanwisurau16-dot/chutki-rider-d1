@@ -221,6 +221,74 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
+    // Public, read-only rider configuration used before authentication.
+    // Only explicitly approved public keys are exposed; never return arbitrary app_settings rows.
+    if (url.pathname === "/api/public-settings" && request.method === "GET") {
+      try {
+        const publicKeys = [
+          "rider_earning_minimum_paise",
+          "rider_earning_extra_per_km_paise",
+          "rider_earning_included_km",
+          "riderBaseFee",
+          "riderPerKmRate",
+          "riderBaseDistanceKm",
+          "distanceEarningsEnabled",
+          "upiId",
+          "deliveryCharge",
+          "perKmRate",
+          "kmRate",
+          "riderDistanceBasePay",
+          "riderMinTripEarning",
+          "distanceRoadMultiplier",
+          "maxRiderCashLimit",
+          "riderAcceptTimeoutSec",
+          "minRiderPayout",
+          "maxRiderPayout",
+          "minRiderCodDeposit",
+          "maxRiderCodDeposit",
+          "allowRiderPassTrip",
+          "allowRiderSos",
+          "riderAnnouncement",
+          "supportPhone",
+          "supportWhatsapp",
+          "supportHours",
+          "agreementVersion",
+          "agreementTitle",
+          "agreementContent",
+          "riderAgreement",
+          "privacyPolicyTitle",
+          "privacyPolicyContent",
+          "privacyPolicy",
+          "agreementUrl",
+          "privacyPolicyUrl",
+          "agreementUpdatedAt",
+          "requireAgreementAcceptance",
+          "dailyTripTarget",
+          "dailyBonusAmount",
+          "requireDeliveryPhoto",
+          "maintenanceMode",
+          "maintenanceMessage",
+          "legalDocuments"
+        ];
+        const placeholders = publicKeys.map(() => "?").join(",");
+        const rows = await env.DB.prepare(
+          `SELECT key, value FROM app_settings WHERE key IN (${placeholders})`
+        ).bind(...publicKeys).all();
+        const settings = {};
+        for (const row of rows.results || []) {
+          try { settings[row.key] = JSON.parse(row.value); }
+          catch { settings[row.key] = Number.isFinite(Number(row.value)) && String(row.value).trim() !== "" ? Number(row.value) : row.value; }
+        }
+        settings.riderBaseFee = Number(settings.rider_earning_minimum_paise || 2000) / 100;
+        settings.riderPerKmRate = Number(settings.rider_earning_extra_per_km_paise || 600) / 100;
+        settings.riderBaseDistanceKm = Number(settings.rider_earning_included_km || 2);
+        settings.distanceEarningsEnabled = true;
+        return response({ success: true, settings, agreement: settings.legalDocuments || {} });
+      } catch (error) {
+        return response({ success: false, message: "Could not fetch public settings" }, 500);
+      }
+    }
+
     if (url.pathname === "/api/health" && request.method === "GET") {
       return response({
         success: true,
@@ -1412,6 +1480,23 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
+      .map(entry => ({
+        effectiveAt: Number(entry?.effectiveAt),
+        commissionPercent: Math.max(0, Math.min(100, Number(entry?.commissionPercent)))
+      }))
+      .filter(entry => Number.isFinite(entry.effectiveAt) && Number.isFinite(entry.commissionPercent))
+      .sort((a, b) => a.effectiveAt - b.effectiveAt);
+    const commissionForOrder = order => {
+      const orderTime = Date.parse(String(order.created_at || ""));
+      if (!Number.isFinite(orderTime)) return commissionPercent;
+      let rate = commissionPercent;
+      for (const entry of commissionHistory) {
+        if (entry.effectiveAt > orderTime) break;
+        rate = entry.commissionPercent;
+      }
+      return rate;
+    };
     const [ordersResult, payoutsResult] = await Promise.all([
       env.DB.prepare(`
         SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
@@ -1427,13 +1512,14 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       const paymentSettled = ["paid","verified","completed"].includes(String(order.payment_status || "").toLowerCase());
       const eligible = delivered && paymentSettled;
       const grossAmount = eligible ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
-      const commissionAmount = Math.round(grossAmount * commissionPercent / 100);
+      const orderCommissionPercent = commissionForOrder(order);
+      const commissionAmount = Math.round(grossAmount * orderCommissionPercent / 100);
       return {
         orderId: order.id, storeId: store.id, storeName: store.name,
         orderStatus: String(order.status || "").toUpperCase(),
         paymentStatus: String(order.payment_status || "").toUpperCase(),
         ledgerStatus: eligible ? "ACTIVE" : delivered ? "PENDING_PAYMENT" : "REVERSED",
-        grossAmount, commissionPercentage: commissionPercent,
+        grossAmount, commissionPercentage: orderCommissionPercent,
         commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
         commissionRuleSource: "GLOBAL", commissionDeducted: eligible,
         createdAt: order.created_at, updatedAt: order.updated_at
@@ -1487,17 +1573,34 @@ if (url.pathname === "/api/store/payouts" && request.method === "POST") {
     let settings = {};
     try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
     const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const commissionHistory = (Array.isArray(settings.commissionHistory) ? settings.commissionHistory : [])
+      .map(entry => ({
+        effectiveAt: Number(entry?.effectiveAt),
+        commissionPercent: Math.max(0, Math.min(100, Number(entry?.commissionPercent)))
+      }))
+      .filter(entry => Number.isFinite(entry.effectiveAt) && Number.isFinite(entry.commissionPercent))
+      .sort((a, b) => a.effectiveAt - b.effectiveAt);
+    const rateChanges = commissionHistory.slice(1).reverse();
+    const rateExpression = commissionHistory.length
+      ? `CASE ${rateChanges.map(() => "WHEN julianday(created_at) >= julianday(?) THEN ?").join(" ")} ELSE ? END`
+      : "?";
+    const rateParams = commissionHistory.length
+      ? [
+          ...rateChanges.flatMap(entry => [new Date(entry.effectiveAt).toISOString(), entry.commissionPercent]),
+          commissionHistory[0].commissionPercent
+        ]
+      : [commissionPercent];
     const id = crypto.randomUUID(), now = new Date().toISOString();
     const inserted = await env.DB.prepare(`
       INSERT INTO store_payouts
       (id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,created_at,updated_at)
       SELECT ?,?,?, 'PENDING','', 'UPI', '', ?, ?, ?
       WHERE ? <=
-        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-?/100.0))
+        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) - ROUND(MAX(0, subtotal_paise-discount_paise) * (${rateExpression})/100.0))
           FROM orders WHERE store_id=? AND LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')),0)
         - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
           WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
-    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,commissionPercent,store.id,store.id).run();
+    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,...rateParams,store.id,store.id).run();
     if (inserted.meta.changes !== 1) return response({success:false,message:"Requested amount exceeds your available settled earnings"},409);
     return response({success:true,payoutId:id,status:"PENDING",amount_paise:amountPaise,message:"Payout request sent to Admin"});
   } catch {
