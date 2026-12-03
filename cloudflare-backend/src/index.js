@@ -1,5 +1,3 @@
-import { handleCustomerEmailAuth } from "./customer-email-auth.js";
-
 const encoder = new TextEncoder();
 
 function b64(bytes) {
@@ -223,9 +221,6 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
-    const customerEmailAuthResponse = await handleCustomerEmailAuth(request, env);
-    if (customerEmailAuthResponse) return customerEmailAuthResponse;
-
     if (url.pathname === "/api/health" && request.method === "GET") {
       return response({
         success: true,
@@ -289,10 +284,6 @@ export default {
         const email = String(body.email || "").trim().toLowerCase();
         const password = String(body.password || "");
         const phone = String(body.phone || "").trim();
-        const address = String(body.address || "").trim().slice(0, 500);
-        const locationLink = String(body.location_link || "").trim().slice(0, 500);
-        const latitude = body.latitude == null ? null : Number(body.latitude);
-        const longitude = body.longitude == null ? null : Number(body.longitude);
 
         if (!name || !email || password.length < 10) {
           return response({
@@ -305,12 +296,8 @@ export default {
           return response({ success: false, message: "Invalid email" }, 400);
         }
 
-        if (name.length > 100 || email.length > 254 || phone.length > 20 || address.length > 500 || locationLink.length > 500) {
+        if (name.length > 100 || email.length > 254 || phone.length > 20) {
           return response({ success: false, message: "Input too long" }, 400);
-        }
-        if ((latitude !== null && (!Number.isFinite(latitude) || latitude < -90 || latitude > 90)) ||
-            (longitude !== null && (!Number.isFinite(longitude) || longitude < -180 || longitude > 180))) {
-          return response({ success: false, message: "Invalid delivery coordinates" }, 400);
         }
 
         const id = crypto.randomUUID();
@@ -319,26 +306,51 @@ export default {
 
         const storedHash = b64(salt) + ":" + b64(passwordHash);
 
-        await env.DB.prepare(`
-          INSERT INTO users
-          (id, email, password_hash, name, phone, role, status, email_verification_required)
-          VALUES (?, ?, ?, ?, ?, 'customer', 'active', 0)
-        `).bind(id, email, storedHash, name, phone || null).run();
-
-        await env.DB.prepare(
-          "INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)"
-        ).bind(id, address, locationLink, "GB" + id.replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase()).run();
-
-        const user = { id, email, name, role: "customer", token_version: 0 };
-        const token = await makeToken(user, env.JWT_SECRET);
-        return response({
-          success: true,
-          token,
-          expiresIn: 7200,
-          user: { id, email, name, role: "customer" },
-          emailVerificationRequired: false,
-          message: "Customer account created successfully."
-        }, 201);
+        const address = String(body.address || "").trim().slice(0, 240);
+        const lat = body.lat == null || body.lat === "" ? null : (Number.isFinite(Number(body.lat)) ? Number(body.lat) : null);
+        const lng = body.lng == null || body.lng === "" ? null : (Number.isFinite(Number(body.lng)) ? Number(body.lng) : null);
+        const now = new Date().toISOString();
+        const myReferralCode="GB"+id.slice(0,6).toUpperCase();
+        const submittedReferral=String(body.referralCode||"").trim().toUpperCase();
+        let referredBy="", refereeBonus=0, referrerId="", referrerBonus=0;
+        if(submittedReferral && submittedReferral!==myReferralCode) {
+          const allowRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowReferrals'").first();
+          let allow=true; try { if(allowRow) allow=JSON.parse(allowRow.value)!==false; } catch {}
+          if(allow) {
+            const referrer=await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1").bind(submittedReferral).first();
+            if(referrer) {
+              referrerId=String(referrer.path).split("/")[1];
+              if(referrerId && referrerId!==id) {
+                referredBy=submittedReferral;
+                const refBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='referrerBonus'").first();
+                const refereeBonusRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='refereeBonus'").first();
+                try { referrerBonus=Math.max(0,Math.round(Number(JSON.parse(refBonusRow?.value||"25"))*100)); } catch { referrerBonus=2500; }
+                try { refereeBonus=Math.max(0,Math.round(Number(JSON.parse(refereeBonusRow?.value||"25"))*100)); } catch { refereeBonus=2500; }
+              }
+            }
+          }
+        }
+        const profile = {name,email,phone:phone||"",address,lat,lng,
+          locationLink:String(body.locationLink||"").slice(0,500),
+          referralCode:myReferralCode,referredBy,
+          walletBalance:refereeBonus/100,blocked:false,createdAt:Date.now()};
+        const token = await makeToken({id,email,name,role:"customer",token_version:0},env.JWT_SECRET);
+        const registrationBatch=[
+          env.DB.prepare(`INSERT INTO users
+            (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude)
+            VALUES(?,?,?,?,?,'customer','active',?,?)`).bind(id,email,storedHash,name,phone||null,lat,lng),
+          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,refereeBonus,now),
+          env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
+        ];
+        if(refereeBonus>0) registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,?)").bind(crypto.randomUUID(),id,refereeBonus,referrerId,id,now));
+        if(referrerId && referrerBonus>0) {
+          registrationBatch.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(referrerBonus,now,referrerId));
+          registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,?,'REFERRAL',?,?,?)").bind(crypto.randomUUID(),referrerId,referrerBonus,"Referral bonus for "+name,id,id,now));
+          registrationBatch.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("referral_rewards/"+id,JSON.stringify({referrerId,refereeId:id,referrerBonusPaise:referrerBonus,refereeBonusPaise:refereeBonus,createdAt:now}),id,now,now));
+        }
+        await env.DB.batch(registrationBatch);
+        return response({success:true,message:"Customer registered successfully",token,expiresIn:7200,
+          user:{id,uid:id,email,name,role:"customer"},userId:id},201);
 
       } catch (error) {
         if (error.message && error.message.toLowerCase().includes("unique")) {
@@ -355,80 +367,28 @@ export default {
       }
     }
 
-    // CUSTOMER GOOGLE SIGN-IN. The Worker validates Google's signed ID token and audience.
-    if (url.pathname === "/api/auth/google" && request.method === "POST") {
-      try {
-        const body = await request.json();
-        const idToken = String(body.idToken || "");
-        if (!idToken || idToken.length > 10000 || !env.GOOGLE_CLIENT_ID) {
-          return response({ success: false, message: "Google sign-in is not configured." }, 503);
-        }
-        const googleResponse = await fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(idToken));
-        if (!googleResponse.ok) return response({ success: false, message: "Google sign-in token is invalid or expired." }, 401);
-        const claims = await googleResponse.json();
-        const issuer = String(claims.iss || "");
-        if (claims.aud !== env.GOOGLE_CLIENT_ID ||
-            !["accounts.google.com", "https://accounts.google.com"].includes(issuer) ||
-            String(claims.email_verified) !== "true" ||
-            !claims.sub || !claims.email) {
-          return response({ success: false, message: "Google account could not be verified." }, 401);
-        }
-
-        const email = String(claims.email).trim().toLowerCase();
-        const name = String(claims.name || claims.given_name || email.split("@")[0]).trim().slice(0, 100);
-        let user = await env.DB.prepare("SELECT id,email,name,role,status,token_version FROM users WHERE lower(email)=? LIMIT 1").bind(email).first();
-        if (user && (user.role !== "customer" || user.status !== "active")) {
-          return response({ success: false, message: "This email is already registered for a different Chutki role." }, 403);
-        }
-        if (!user) {
-          const id = crypto.randomUUID();
-          const randomSalt = crypto.getRandomValues(new Uint8Array(16));
-          const randomPasswordHash = b64(randomSalt) + ":" + b64(crypto.getRandomValues(new Uint8Array(32)));
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO users(id,email,password_hash,name,phone,role,status,email_verified_at,email_verification_required) VALUES(?,?,?, ?,NULL,'customer','active',CURRENT_TIMESTAMP,0)").bind(id,email,randomPasswordHash,name),
-            env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,'','',?,CURRENT_TIMESTAMP)").bind(id,"GB"+id.replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase())
-          ]);
-          user = { id, email, name, role: "customer", status: "active", token_version: 0 };
-        } else {
-          await env.DB.prepare("UPDATE users SET email_verified_at=COALESCE(email_verified_at,CURRENT_TIMESTAMP),email_verification_required=0 WHERE id=? AND role='customer'").bind(user.id).run();
-          await env.DB.prepare("INSERT OR IGNORE INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,'','',?,CURRENT_TIMESTAMP)").bind(user.id,"GB"+String(user.id).replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase()).run();
-        }
-        const token = await makeToken(user, env.JWT_SECRET);
-        return response({ success: true, token, expiresIn: 7200, user: { id: user.id, name: user.name, email: user.email, role: "customer" } });
-      } catch {
-        return response({ success: false, message: "Google sign-in failed." }, 500);
-      }
-    }
-
     // CUSTOMER LOGIN
     if (url.pathname === "/api/auth/login" && request.method === "POST") {
       try {
         const body = await request.json();
 
-        const identifier = String(body.identifier || body.email || "").trim();
-        const email = identifier.toLowerCase();
-        const digits = identifier.replace(/\D/g, "").slice(-10);
-        const isPhoneLogin = !identifier.includes("@") && /^\d{10}$/.test(digits);
+        const email = String(body.email || "").trim().toLowerCase();
         const password = String(body.password || "");
 
-        if (!identifier || !password || password.length > 128) {
+        if (!email || !password || password.length > 128) {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
 
-        const user = isPhoneLogin
-          ? await env.DB.prepare(`
-              SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
-              FROM users WHERE phone = ? AND role = 'rider' LIMIT 1
-            `).bind(digits).first()
-          : await env.DB.prepare(`
-              SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
-              FROM users WHERE lower(email) = ? LIMIT 1
-            `).bind(email).first();
+        const user = await env.DB.prepare(`
+          SELECT id, email, password_hash, name, role, status, token_version
+          FROM users WHERE email = ?
+        `).bind(email).first();
 
         if (!user || !user.password_hash ||
             user.status !== "active") {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
+
         const [saltText, hashText] = user.password_hash.split(":");
 
         if (!saltText || !hashText) {
@@ -452,6 +412,9 @@ export default {
         }
 
         const token = await makeToken(user, env.JWT_SECRET);
+        if (user.role === "customer") {
+          await env.DB.prepare("INSERT OR IGNORE INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,0,CURRENT_TIMESTAMP)").bind(user.id).run();
+        }
 
         return response({
           success: true,
@@ -479,26 +442,29 @@ export default {
         if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) {
           return response({ success: false, message: "Enter a valid email address." }, 400);
         }
-        const rider = await env.DB.prepare(
-          "SELECT id, name, phone FROM users WHERE lower(email) = ? AND role = 'rider' LIMIT 1"
+        const account = await env.DB.prepare(
+          "SELECT id, name, phone, role FROM users WHERE lower(email) = ? AND role IN ('rider','store') LIMIT 1"
         ).bind(email).first();
-        if (rider) {
+        if (account?.role === "rider") {
           await env.DB.prepare(`
             INSERT INTO rider_feedback
               (id, rider_id, name, phone, subject, message, status, created_at)
             VALUES (?, ?, ?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)
           `).bind(
-            crypto.randomUUID(),
-            rider.id,
-            rider.name || "Rider",
-            rider.phone || "",
-            "Password reset request",
-            "Rider requested password reset. Verify identity before admin reset."
+            crypto.randomUUID(), account.id, account.name || "Rider", account.phone || "",
+            "Password reset request", "Rider requested password reset. Verify identity before Admin reset."
           ).run();
+        } else if (account?.role === "store") {
+          const id = crypto.randomUUID(), now = new Date().toISOString();
+          const value = { id, uid: account.id, role: "STORE", name: account.name || "Store", phone: account.phone || "",
+            subject: "Password reset request", message: "Store owner requested password reset. Verify identity before Admin reset.",
+            status: "OPEN", adminReply: "", createdAt: now, updatedAt: now };
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+            .bind("feedbacks/" + id, JSON.stringify(value), account.id, now, now).run();
         }
         return response({
           success: true,
-          message: "If a rider account exists, a password reset request has been sent to Admin support."
+          message: "If an eligible account exists, a password reset request has been sent to Admin support."
         });
       } catch (error) {
         return response({ success: false, message: "Could not submit password reset request." }, 500);
@@ -506,20 +472,7 @@ export default {
     }
 
     // AUTHENTICATED USER PROFILE
-   if (url.pathname === "/api/auth/logout" && request.method === "POST") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      try {
-        await env.DB.prepare(
-          "UPDATE users SET token_version = COALESCE(token_version, 0) + 1 WHERE id = ?"
-        ).bind(authResult.user.id).run();
-        return response({ success: true, message: "Session revoked." });
-      } catch {
-        return response({ success: false, message: "Could not revoke session." }, 500);
-      }
-    }
-
-    if (url.pathname === "/api/auth/me" && request.method === "GET") {
+   if (url.pathname === "/api/auth/me" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
 
   if (authResult.error) {
@@ -530,7 +483,372 @@ export default {
     success: true,
     user: authResult.user
   });
-}if (url.pathname === "/api/admin/test" && request.method === "GET") {
+ }
+
+    // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
+    if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      try {
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, ridersQ, feedbackQ, orderMetaQ] = await Promise.all([
+          env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
+          env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
+          env.DB.prepare("SELECT id,type,amount_paise,note,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
+          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,approved,is_open,suspended FROM stores WHERE approved=1 AND suspended=0 AND lower(status) IN ('active','approved') ORDER BY name LIMIT 500").all(),
+          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all(),
+          env.DB.prepare("SELECT id,store_id,rider_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,created_at,updated_at,delivery_latitude,delivery_longitude,transaction_id,payment_reference,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
+          env.DB.prepare("SELECT oi.order_id,oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.customer_id=? ORDER BY o.created_at DESC LIMIT 2000").bind(uid).all(),
+          env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all(),
+          env.DB.prepare("SELECT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,r.vehicle_type,r.approved,r.online,r.suspended,r.rating_avg,r.rating_count FROM users u JOIN rider_profiles r ON r.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND r.approved=1 AND r.suspended=0").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 300").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'order_meta/%' ORDER BY updated_at DESC LIMIT 1000").all()
+        ]);
+        if (!user) return response({success:false,message:"Customer account not found"},404);
+        const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+        const orderMeta = {};
+        for (const m of orderMetaQ.results||[]) { try { orderMeta[m.path.split("/").pop()]=JSON.parse(m.value_json); } catch {} }
+        const stores = {}, menus = {}, itemMap = {}, orders = {}, walletTransactions = {}, settings = {}, deliveryPartners = {}, feedbacks = {};
+        for (const s of storesQ.results||[]) stores[s.id]={storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended};
+        for (const p of productsQ.results||[]) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key||"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved}; }
+        for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
+        for (const o of ordersQ.results||[]) { const meta=orderMeta[o.id]||{}; orders[o.id]={orderId:o.id,batchGroupId:meta.batchGroupId||o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,deliverySlot:o.order_notes||"EXPRESS_15",subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,address:meta.address||profile.address||"",phone:meta.phone||user.phone||"",locationLink:meta.locationLink||"",deliveryOtp:meta.deliveryOtp||"",riderTip:Number(meta.riderTipPaise||0)/100,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""}; }
+        for (const t of txs.results||[]) walletTransactions[t.id]={type:t.type,amount:Number(t.amount_paise)/100,note:t.note||"",createdAt:Date.parse(t.created_at)||Date.now()};
+        for (const s of settingsQ.results||[]) { try { settings[s.key]=JSON.parse(s.value); } catch { settings[s.key]=s.value; } }
+        for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
+        for (const f of feedbackQ.results||[]) { try { const item=JSON.parse(f.value_json); if(item.uid===uid) feedbacks[item.id||f.path.split("/").pop()]=item; } catch {} }
+        return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
+          profile:{...profile,name:user.name,email:user.email,phone:user.phone||profile.phone||"",walletBalance:Number(wallet?.balance_paise||0)/100,blocked:user.status==="blocked",restrictionReason:user.restriction_reason||"",restrictionNote:user.restriction_note||"",restrictionExpiresAt:user.restriction_expires_at||null,lat:user.current_latitude??profile.lat??null,lng:user.current_longitude??profile.lng??null},
+          stores,menus,orders,walletTransactions,settings,deliveryPartners,feedbacks});
+      } catch (error) { return response({success:false,message:"Could not load customer data from shared D1"},500); }
+    }
+
+    if (url.pathname === "/api/customer/profile" && request.method === "PUT") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      try {
+        const body=await request.json(), uid=authResult.user.id, now=new Date().toISOString();
+        const allowed=["name","phone","address","lat","lng","locationLink","favorites","favoriteStores"], patch={};
+        for(const key of allowed) if(Object.prototype.hasOwnProperty.call(body,key)) patch[key]=body[key];
+        if(patch.name!==undefined) patch.name=String(patch.name).trim().slice(0,100);
+        if(patch.phone!==undefined) patch.phone=String(patch.phone).replace(/\\D/g,"").slice(-10);
+        if(patch.address!==undefined) patch.address=String(patch.address).trim().slice(0,240);
+        if(patch.lat!==undefined && patch.lat!==null && !Number.isFinite(Number(patch.lat))) return response({success:false,message:"Invalid latitude"},400);
+        if(patch.lng!==undefined && patch.lng!==null && !Number.isFinite(Number(patch.lng))) return response({success:false,message:"Invalid longitude"},400);
+        const current=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+        const profile={...(current?.value_json?JSON.parse(current.value_json):{}),...patch};
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now),
+          env.DB.prepare("UPDATE users SET name=COALESCE(?,name),phone=COALESCE(?,phone),current_latitude=COALESCE(?,current_latitude),current_longitude=COALESCE(?,current_longitude) WHERE id=? AND role='customer'").bind(patch.name??null,patch.phone??null,patch.lat??null,patch.lng??null,uid)
+        ]);
+        return response({success:true,profile});
+      } catch(error) { return response({success:false,message:"Could not update customer profile"},500); }
+    }
+
+    // CUSTOMER ACTIONS: all customer-originated writes are authenticated and validated by the Worker.
+    if (url.pathname === "/api/customer/action" && request.method === "POST") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      const body = await request.json().catch(() => ({}));
+      const action = String(body.action || "");
+      const now = new Date().toISOString();
+      const id = crypto.randomUUID();
+      const getProfile = async () => {
+        const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+        return row?.value_json ? JSON.parse(row.value_json) : {};
+      };
+      const saveProfile = async (profile) => env.DB.prepare(
+        "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
+      ).bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now).run();
+      try {
+        if (action === "checkout") {
+          const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
+          if(!customer || customer.status!=="active") return response({success:false,message:"Customer account is restricted"},403);
+          const address=String(body.address||"").trim().slice(0,240);
+          const phone=String(body.phone||"").replace(/\\D/g,"").slice(-10);
+          const mode=String(body.paymentMode||"").toUpperCase();
+          if(address.length<6 || !/^\\d{10}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit phone are required"},400);
+          if(!["COD","UPI","WALLET"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
+          const rawItems=Array.isArray(body.items)?body.items:[];
+          if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
+          const qtyByProduct=new Map();
+          for(const item of rawItems) {
+            const productId=String(item.itemId||item.productId||"");
+            const storeId=String(item.storeId||"");
+            const qty=Math.floor(Number(item.qty||item.quantity||0));
+            if(!productId||!storeId||!Number.isInteger(qty)||qty<1||qty>50) return response({success:false,message:"Invalid cart item"},400);
+            const key=storeId+"::"+productId;
+            qtyByProduct.set(key,(qtyByProduct.get(key)||0)+qty);
+          }
+          const products=[];
+          for(const [key,qty] of qtyByProduct) {
+            const [storeId,productId]=key.split("::");
+            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,CASE WHEN s.approved=1 OR lower(s.status) IN ('active','approved') THEN 1 ELSE 0 END AS store_approved,s.suspended AS store_suspended,s.status AS store_status FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
+            if(!p||!p.active||!p.available||!p.admin_approved||!p.store_approved||p.store_suspended||!["approved","active"].includes(String(p.store_status||"").toLowerCase())) return response({success:false,message:"A cart product or store is no longer available. Refresh your cart."},409);
+            if(Number(p.stock)<qty) return response({success:false,message:p.name+" is out of stock or has insufficient quantity"},409);
+            products.push({...p,qty});
+          }
+          const groups=new Map();
+          for(const p of products) {
+            const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
+            group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
+          }
+          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all();
+          const settings={};
+          for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
+          const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
+          const profileRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+          const customerProfile=profileRow?.value_json?JSON.parse(profileRow.value_json):{};
+          const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
+          const deliveryFee= (plusActive || subtotal>=Number(settings.freeDeliveryAbove||299))?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
+          const tip=Math.round(Number(body.riderTip||0)*100);
+          if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
+          const submittedCoupon=String(body.couponCode||"").trim().toUpperCase();
+          let couponDiscount=0;
+          const activeCouponCode=String(settings.activeCouponCode||"GOSSAIGAON20").trim().toUpperCase();
+          if(settings.allowCoupons!==false && submittedCoupon && submittedCoupon===activeCouponCode && subtotal>=Math.round(Number(settings.couponMinOrder||100)*100)) {
+            couponDiscount=Math.min(subtotal,Math.round(Number(settings.activeCouponDiscount??20)*100));
+          }
+          const utr=String(body.utr||"").replace(/\\s/g,"");
+          const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount);
+          const idempotencyKey=String(body.idempotencyKey||"").trim();
+          if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
+          const priorCheckout=await env.DB.prepare("SELECT id,payment_method,transaction_id,total_paise,cashback_paise FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=?").bind(uid,idempotencyKey).first();
+          if(priorCheckout) {
+            if(priorCheckout.payment_method!==mode.toLowerCase() || Number(priorCheckout.total_paise)!==total || (mode==="UPI" && priorCheckout.transaction_id!==utr)) return response({success:false,message:"This checkout key was already used for a different order. Refresh checkout and retry."},409);
+            const priorOrders=await env.DB.prepare("SELECT id,batch_group_id FROM orders WHERE checkout_request_id=? AND customer_id=? ORDER BY created_at ASC").bind(priorCheckout.id,uid).all();
+            if(!priorOrders.results?.length) return response({success:false,message:"Previous checkout is still being reconciled. Contact support before retrying."},409);
+            let priorMeta={};
+            try {
+              const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+priorOrders.results[0].id).first();
+              priorMeta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
+            } catch {}
+            return response({success:true,orderIds:priorOrders.results.map(row=>row.id),totalPaise:total,cashbackPaise:Number(priorCheckout.cashback_paise||0),groupId:priorOrders.results[0].batch_group_id||priorMeta.batchGroupId||"",deliveryOtp:priorMeta.deliveryOtp||"",paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",idempotentReplay:true});
+          }
+          const cashback=(settings.allowCashback===false||mode==="COD")?0:Math.round(Math.max(0,subtotal-couponDiscount)*Math.max(0,Number(settings.cashbackPercent||5))/100);
+          const expected=Number(body.expectedTotalPaise);
+          if(Number.isFinite(expected)&&Math.abs(expected-total)>100) return response({success:false,message:"Cart total changed after server price verification. Refresh checkout before paying.",serverTotalPaise:total},409);
+          if(mode==="COD" && settings.allowCod===false) return response({success:false,message:"COD is disabled by Admin"},403);
+          if(mode==="UPI" && settings.allowUpi===false) return response({success:false,message:"UPI is disabled by Admin"},403);
+          if(mode==="WALLET" && settings.allowWalletPayment===false) return response({success:false,message:"Wallet payment is disabled by Admin"},403);
+          if(mode==="UPI"&&!/^\\d{12}$/.test(utr)) return response({success:false,message:"Valid 12-digit UTR is required"},400);
+          const activeCount=await env.DB.prepare("SELECT COUNT(*) AS count FROM orders WHERE customer_id=? AND lower(status) NOT IN ('delivered','cancelled','rejected')").bind(uid).first();
+          if(Number(activeCount?.count||0)>=Math.max(1,Number(settings.maxActiveOrdersPerUser||5))) return response({success:false,message:"You already have too many active orders"},409);
+          if(subtotal<Math.round(Number(settings.minOrderAmount||0)*100)) return response({success:false,message:"Order is below the minimum order amount"},400);
+          if(mode==="COD" && total>Math.round(Number(settings.codMaxOrderAmount||3000)*100)) return response({success:false,message:"COD order limit exceeded. Choose prepaid payment."},403);
+          if(mode==="COD" && settings.blockCodForFlaggedUsers!==false && Number(customerProfile.spamScore||0)>=Number(settings.spamAutoBlockThreshold||3)) return response({success:false,message:"COD is restricted for this account. Choose prepaid payment."},403);
+          const nowIso=new Date().toISOString(), nowMs=Date.now(), groupId="COMBO_"+nowMs;
+          const otpBytes=crypto.getRandomValues(new Uint32Array(1));
+          const deliveryOtp=String(1000+(otpBytes[0]%9000));
+          const otpDigest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
+          const deliveryOtpHash=Array.from(new Uint8Array(otpDigest)).map(v=>v.toString(16).padStart(2,"0")).join("");
+          const deliveryOtpExpires=new Date(nowMs+24*60*60*1000).toISOString();
+          const orderRows=[];
+          let first=true, remainingCoupon=couponDiscount;
+          for(const group of groups.values()) {
+            const fee=first?deliveryFee:0, handling=first?handlingFee:0, groupTip=first?tip:0;
+            const discount=first?remainingCoupon:0; remainingCoupon-=discount; first=false;
+            const groupTotal=Math.max(100,group.subtotal+fee+handling+groupTip-discount);
+            const orderId=crypto.randomUUID();
+            orderRows.push({id:orderId,storeId:group.storeId,items:group.items,subtotal:group.subtotal,delivery:fee,total:groupTotal,tip:groupTip,handling,couponDiscount:discount});
+          }
+          const statements=[];
+          const checkoutRequestId=crypto.randomUUID();
+          statements.push(env.DB.prepare("INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at,cashback_paise) VALUES(?,?,?,?,?,?,?,?)").bind(checkoutRequestId,uid,idempotencyKey,mode.toLowerCase(),mode==="UPI"?utr:"",total,nowIso,cashback));
+          if(mode==="WALLET") {
+            const wallet=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first();
+            if(Number(wallet?.balance_paise||0)<total) return response({success:false,message:"Insufficient wallet balance"},409);
+            statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(total,nowIso,uid,total));
+          }
+          for(const p of products) statements.push(env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=? WHERE id=? AND stock>=? AND active=1 AND available=1 AND admin_approved=1").bind(p.qty,nowIso,p.id,p.qty));
+          // Force the complete D1 batch to roll back if any conditional wallet/stock reservation lost a race.
+          const stockGuards=products.map(()=>"(id=? AND stock=?)").join(" OR ");
+          const stockGuardValues=[];
+          for(const p of products) stockGuardValues.push(p.id,Number(p.stock)-p.qty);
+          statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CHECKOUT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM products WHERE "+stockGuards+") != ?").bind(...stockGuardValues,products.length));
+          if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'WALLET_GUARD',NULL,NULL,NULL WHERE (SELECT balance_paise FROM wallet_accounts WHERE customer_id=?) != ?").bind(uid,Number((await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first())?.balance_paise||0)-total));
+          if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:nowIso}),uid,nowIso,nowIso));
+          for(const [orderIndex,order] of orderRows.entries()) {
+            const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
+            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,order_notes,checkout_request_id,batch_group_id) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,String(body.deliverySlot||"EXPRESS_15").slice(0,60),checkoutRequestId,groupId));
+            for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
+            statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
+            statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
+          }
+          if(mode==="WALLET") statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Paid for grocery order','ORDER',?,?,?)").bind(crypto.randomUUID(),uid,total,groupId,uid,nowIso));
+          if(cashback>0) {
+            statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
+            statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
+          }
+          if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+          const results=await env.DB.batch(statements);
+          if(cashback>0) {
+            const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
+            const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
+            profile.totalCashbackEarned=Number(profile.totalCashbackEarned||0)+cashback/100;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_at=? WHERE path=?").bind(JSON.stringify(profile),nowIso,"customer/"+uid+"/profile").run();
+          }
+          return response({success:true,orderIds:orderRows.map(o=>o.id),totalPaise:total,cashbackPaise:cashback,groupId,deliveryOtp,paymentStatus:mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod"});
+        }
+
+        if (action === "favorite_item" || action === "favorite_store" || action === "profile_patch" || action === "schedule_delete" || action === "cancel_delete") {
+          const profile = await getProfile();
+          if (action === "favorite_item") {
+            const key=String(body.key||"").slice(0,180);
+            if(!key || !/^[A-Za-z0-9_-]+___[A-Za-z0-9_-]+$/.test(key)) return response({success:false,message:"Invalid favorite item"},400);
+            profile.favorites=profile.favorites||{};
+            if(body.enabled===true) profile.favorites[key]=true; else delete profile.favorites[key];
+          } else if (action === "favorite_store") {
+            const key=String(body.storeId||"").slice(0,100);
+            if(!key) return response({success:false,message:"Store is required"},400);
+            profile.favoriteStores=profile.favoriteStores||{};
+            if(body.enabled===true) profile.favoriteStores[key]=true; else delete profile.favoriteStores[key];
+          } else if (action === "profile_patch") {
+            for(const key of ["name","phone","address","lat","lng","locationLink"]) if(Object.prototype.hasOwnProperty.call(body,key)) profile[key]=body[key];
+          } else if (action === "schedule_delete") {
+            profile.deleteScheduledAt=Date.now(); profile.deleteAutoPurgeDays=30;
+          } else {
+            profile.deleteScheduledAt=null; profile.deleteAutoPurgeDays=null;
+          }
+          await saveProfile(profile);
+          if(action==="profile_patch") {
+            await env.DB.prepare("UPDATE users SET name=COALESCE(?,name),phone=COALESCE(?,phone),current_latitude=COALESCE(?,current_latitude),current_longitude=COALESCE(?,current_longitude) WHERE id=? AND role='customer'")
+              .bind(profile.name??null,profile.phone??null,profile.lat??null,profile.lng??null,uid).run();
+          }
+          return response({success:true,profile});
+        }
+
+        if (action === "activate_plus") {
+          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowChutkiPlus'").first();
+          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Chutki Plus is disabled by Admin"},403); } catch {}
+          const amount=Math.round(Number(body.amount||0)*100);
+          const days=Math.max(1,Math.min(365,Number(body.days||30)));
+          if(!Number.isInteger(amount)||amount<=0) return response({success:false,message:"Invalid plan amount"},400);
+          const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
+            .bind(amount,now,uid,amount).run();
+          if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          const profile=await getProfile();
+          profile.plusActiveUntil=Date.now()+days*86400000;
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Chutki Plus membership','PLUS',?,?,?)").bind(id,uid,amount,id,uid,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now)
+          ]);
+          return response({success:true,plusActiveUntil:profile.plusActiveUntil});
+        }
+
+        if (action === "deposit_request") {
+          const amount=Math.round(Number(body.amount||0)*100);
+          const [minRow,maxRow]=await Promise.all([
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='minCustomerDeposit'").first(),
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerDeposit'").first()
+          ]);
+          const minDeposit=Math.round(Number(minRow?.value||50)*100), maxDeposit=Math.round(Number(maxRow?.value||5000)*100);
+          const utr=String(body.utr||"").replace(/\s/g,"").toUpperCase();
+          if(!Number.isInteger(amount)||amount<5000||amount>500000||!/^\d{12}$/.test(utr)) return response({success:false,message:"Invalid deposit amount or UTR"},400);
+          const profile=await getProfile();
+          const prior=await env.DB.prepare("SELECT path FROM admin_documents WHERE path=?").bind("used_utr/"+utr).first();
+          if(prior) return response({success:false,message:"This UTR has already been submitted"},409);
+          const screenshot=String(body.screenshot||"");
+          if(screenshot.length>900000) return response({success:false,message:"Payment screenshot is too large"},413);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:now}),uid,now,now),
+            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,created_at,updated_at) VALUES(?,?,'DEPOSIT',?,?,'PENDING',?,?)").bind(id,uid,amount,utr,now,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("wallet_request_meta/"+id,JSON.stringify({customerId:uid,screenshot,createdAt:now}),uid,now,now)
+          ]);
+          return response({success:true,requestId:id});
+        }
+
+        if (action === "withdraw_request") {
+          const amount=Math.round(Number(body.amount||0)*100);
+          const [minRow,maxRow]=await Promise.all([
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='minCustomerWithdraw'").first(),
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerWithdraw'").first()
+          ]);
+          const minWithdraw=Math.round(Number(minRow?.value||50)*100), maxWithdraw=Math.round(Number(maxRow?.value||5000)*100);
+          const upi=String(body.upiId||"").trim().slice(0,120);
+          if(!Number.isInteger(amount)||amount<minWithdraw||amount>maxWithdraw||!upi||upi.length>120) return response({success:false,message:"Invalid withdrawal amount or UPI ID"},400);
+          const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
+            .bind(amount,now,uid,amount).run();
+          if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,?,'WITHDRAWAL',?,?,?)").bind(id,uid,amount,"Withdrawal request to "+upi,id,uid,now),
+            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,admin_note,created_at,updated_at) VALUES(?,?,'WITHDRAWAL',?,'','PENDING',?,?,?)").bind(crypto.randomUUID(),uid,amount,"UPI: "+upi,now,now)
+          ]);
+          return response({success:true});
+        }
+
+        if (action === "refund_request") {
+          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRefundRequests'").first();
+          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Refund requests are disabled by Admin"},403); } catch {}
+          const orderId=String(body.orderId||"");
+          const order=await env.DB.prepare("SELECT id,store_id,total_paise,status FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
+          if(!order) return response({success:false,message:"Order not found"},404);
+          const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise:order.total_paise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("refund_requests/"+id,JSON.stringify(payload),uid,now,now).run();
+          return response({success:true,requestId:id});
+        }
+
+        if (action === "feedback") {
+          const subject=String(body.subject||"").trim().slice(0,120), message=String(body.message||"").trim().slice(0,600);
+          if(subject.length<3||message.length<5) return response({success:false,message:"Feedback subject and message are required"},400);
+          const user=await env.DB.prepare("SELECT name,phone FROM users WHERE id=?").bind(uid).first();
+          const payload={id,role:"CUSTOMER",uid,name:user?.name||"",phone:user?.phone||"",subject,message,status:"OPEN",createdAt:Date.now()};
+          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("feedbacks/"+id,JSON.stringify(payload),uid,now,now).run();
+          return response({success:true,feedbackId:id});
+        }
+
+        if (action === "cancel_order") {
+          const orderId=String(body.orderId||""), reason=String(body.reason||"Ordered by mistake").slice(0,120);
+          const changed=await env.DB.prepare("UPDATE orders SET status='cancelled',cancelled_by='CUSTOMER',cancel_reason=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=? AND lower(status) IN ('placed','accepted') AND cancellation_locked=0")
+            .bind(reason,orderId,uid).run();
+          if(Number(changed.meta?.changes||0)!==1) return response({success:false,message:"Order can no longer be cancelled"},409);
+          await env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'cancelled',?)").bind(id,orderId,uid,reason).run();
+          return response({success:true});
+        }
+
+        if (action === "tip_order") {
+          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRiderTip'").first();
+          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Rider tips are disabled by Admin"},403); } catch {}
+          const orderId=String(body.orderId||""), amount=Math.round(Number(body.amount||0)*100), payVia=String(body.payVia||"WALLET");
+          if(!["WALLET","DOORSTEP"].includes(payVia)) return response({success:false,message:"Invalid tip payment mode"},400);
+          if(!Number.isInteger(amount)||amount<500||amount>50000) return response({success:false,message:"Invalid tip amount"},400);
+          const order=await env.DB.prepare("SELECT id,total_paise FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
+          if(!order) return response({success:false,message:"Order not found"},404);
+          if(payVia==="WALLET") {
+            const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,uid,amount).run();
+            if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+            await env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Rider tip','TIP',?,?,?)").bind(id,uid,amount,orderId,uid,now).run();
+          }
+          await env.DB.prepare("UPDATE orders SET total_paise=total_paise+?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=?").bind(amount,orderId,uid).run();
+          const old=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_tips/"+orderId).first();
+          const tip=Number(old?.value_json?JSON.parse(old.value_json).amountPaise:0)+amount;
+          const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+orderId).first();
+          const meta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
+          meta.riderTipPaise=tip;
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_tips/"+orderId,JSON.stringify({amountPaise:tip}),uid,now,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_meta/"+orderId,JSON.stringify(meta),uid,now,now)
+          ]);
+          return response({success:true});
+        }
+
+        return response({success:false,message:"Unsupported customer action"},400);
+      } catch (error) {
+        return response({success:false,message:"Customer action failed. No success was reported."},500);
+      }
+    }
+
+if (url.pathname === "/api/admin/test" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
 
   if (authResult.error) {
@@ -761,6 +1079,44 @@ if (
     }, 500);
   }
 }
+// STORE: PUBLIC PARTNER APPLICATION (account remains inactive until Admin review)
+if (url.pathname === "/api/store/applications" && request.method === "POST") {
+  try {
+    const body = await request.json();
+    const name = String(body.name || "").trim().slice(0, 150);
+    const email = String(body.email || "").trim().toLowerCase();
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 120);
+    const address = String(body.address || "").trim().slice(0, 500);
+    const upiId = String(body.upi_id || "").trim().slice(0, 120);
+    const password = String(body.password || "");
+    const latitude = Number(body.latitude);
+    const longitude = Number(body.longitude);
+    if (!name || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) ||
+        phone.length !== 10 || password.length < 10 || !address ||
+        !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+        !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Name, valid email, 10-digit phone, 10+ character password, address and valid location are required" }, 400);
+    }
+    const existingUser = await env.DB.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1").bind(email).first();
+    if (existingUser) return response({ success: false, message: "An account already exists for this email" }, 409);
+    const existingApplication = await env.DB.prepare("SELECT id FROM store_applications WHERE email = ? COLLATE NOCASE AND status = 'PENDING' LIMIT 1").bind(email).first();
+    if (existingApplication) return response({ success: false, message: "A Store application for this email is already pending" }, 409);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const hash = await hashPassword(password, salt);
+    const passwordHash = b64(salt) + ":" + b64(hash);
+    const applicationId = crypto.randomUUID();
+    await env.DB.prepare(`
+      INSERT INTO store_applications
+      (id, name, email, phone, cuisine, address, upi_id, latitude, longitude, password_hash, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')
+    `).bind(applicationId, name, email, phone, cuisine, address, upiId, latitude, longitude, passwordHash).run();
+    return response({ success: true, applicationId, status: "PENDING", message: "Application submitted. Admin approval is required before Store login." }, 201);
+  } catch {
+    return response({ success: false, message: "Could not submit Store application" }, 500);
+  }
+}
+
 // STORE: CREATE STORE PROFILE
 if (url.pathname === "/api/store/profile" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
@@ -845,7 +1201,9 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
 
   try {
     const store = await env.DB.prepare(`
-      SELECT id, owner_id, name, address, latitude, longitude, status, created_at
+      SELECT id, owner_id, name, address, latitude, longitude, status, created_at,
+             phone, cuisine, upi_id, hours, image_url, location_link, admin_note,
+             approved, is_open, suspended, updated_at
       FROM stores
       WHERE owner_id = ?
       LIMIT 1
@@ -886,36 +1244,33 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const address = String(body.address || "").trim();
     const latitude = Number(body.latitude);
     const longitude = Number(body.longitude);
+    const phone = String(body.phone || "").replace(/\\D/g, "").slice(-10);
+    const cuisine = String(body.cuisine || "").trim().slice(0, 120);
+    const upiId = String(body.upi_id || "").trim().slice(0, 120);
+    const hours = String(body.hours || "").trim().slice(0, 200);
+    const imageUrl = String(body.image_url || "").trim().slice(0, 1000);
+    const locationLink = String(body.location_link || "").trim().slice(0, 1000);
 
     if (!name || !address || name.length > 150 || address.length > 500) {
-      return response({
-        success: false,
-        message: "Valid store name and address required"
-      }, 400);
+      return response({ success: false, message: "Valid store name and address required" }, 400);
     }
-
-    if (
-      !Number.isFinite(latitude) ||
-      !Number.isFinite(longitude) ||
-      latitude < -90 || latitude > 90 ||
-      longitude < -180 || longitude > 180
-    ) {
-      return response({
-        success: false,
-        message: "Valid latitude and longitude required"
-      }, 400);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+        latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+      return response({ success: false, message: "Valid latitude and longitude required" }, 400);
+    }
+    if (phone && phone.length !== 10) {
+      return response({ success: false, message: "Store phone must contain 10 digits" }, 400);
     }
 
     const result = await env.DB.prepare(`
       UPDATE stores
-      SET name = ?, address = ?, latitude = ?, longitude = ?
+      SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
+          cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
+          updated_at = ?
       WHERE owner_id = ?
     `).bind(
-      name,
-      address,
-      latitude,
-      longitude,
-      authResult.user.id
+      name, address, latitude, longitude, phone || null, cuisine, upiId,
+      hours, imageUrl, locationLink, new Date().toISOString(), authResult.user.id
     ).run();
 
     if (result.meta.changes === 0) {
@@ -937,6 +1292,298 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }, 500);
   }
 }
+// STORE: LIMITED SECURITY CONTEXT (only customers/riders connected to this Store's orders)
+if (url.pathname === "/api/store/security-context" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const [customers,riders] = await Promise.all([
+    env.DB.prepare("SELECT DISTINCT u.id,u.name,u.phone,u.status FROM users u JOIN orders o ON o.customer_id=u.id WHERE o.store_id=? ORDER BY u.name LIMIT 300").bind(store.id).all(),
+    env.DB.prepare("SELECT DISTINCT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,u.status FROM users u JOIN orders o ON o.rider_id=u.id WHERE o.store_id=? AND o.rider_id IS NOT NULL ORDER BY u.name LIMIT 100").bind(store.id).all()
+  ]);
+  return response({success:true,customers:customers.results||[],riders:riders.results||[]});
+}
+if (url.pathname === "/api/store/security/report" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const customerUid = String(body.customer_id || "").trim();
+    const phone = String(body.phone || "").replace(/\\D/g,"").slice(-10);
+    const reason = String(body.reason || "").trim().slice(0,500);
+    const riskScore = Math.max(0,Math.min(100,Math.round(Number(body.risk_score)||0)));
+    if (!orderId || !reason) return response({success:false,message:"Order ID and reason are required"},400);
+    const store = await env.DB.prepare("SELECT id,name FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    const order = await env.DB.prepare("SELECT id,customer_id FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId,store.id).first();
+    if (!order) return response({success:false,message:"Order not found for this Store"},404);
+    if (customerUid && customerUid !== order.customer_id) return response({success:false,message:"Customer does not match the order"},400);
+    const id=crypto.randomUUID(),now=new Date().toISOString(),path="admin/securityLogs/storeSpam/"+id;
+    const value={id,type:"STORE_ORDER_SPAM",storeId:store.id,storeName:store.name,orderId,customerUid:order.customer_id,phone,reason,riskScore,status:"OPEN",actorId:authResult.user.id,actorRole:"STORE",createdAt:now,updatedAt:now};
+    await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind(path,JSON.stringify(value),authResult.user.id,now,now).run();
+    return response({success:true,reportId:id,status:"OPEN"});
+  } catch {
+    return response({success:false,message:"Could not submit Store security report"},500);
+  }
+}
+if (url.pathname === "/api/store/security/clear" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body=await request.json(),orderId=String(body.order_id||"").trim();
+    if(!orderId)return response({success:false,message:"Order ID required"},400);
+    const store=await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if(!store)return response({success:false,message:"Store profile not found"},404);
+    const rows=await env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'admin/securityLogs/storeSpam/%' ORDER BY updated_at DESC LIMIT 500").all();
+    const now=new Date().toISOString();let changes=0;
+    for(const row of rows.results||[]){
+      try{
+        const value=JSON.parse(row.value_json||"{}");
+        if(String(value.storeId)===String(store.id)&&String(value.orderId)===orderId&&String(value.status).toUpperCase()==="OPEN"){
+          value.status="RESOLVED";value.updatedAt=now;value.resolvedBy=authResult.user.id;
+          const result=await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(value),authResult.user.id,now,row.path).run();
+          changes+=Number(result.meta.changes||0);
+        }
+      }catch{}
+    }
+    return response({success:true,cleared:changes});
+  }catch{
+    return response({success:false,message:"Could not clear Store security report"},500);
+  }
+}
+
+// STORE: FEEDBACK TO ADMIN HELPLINE (D1 admin_documents)
+if (url.pathname === "/api/store/feedback" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const result = await env.DB.prepare("SELECT path,value_json,created_at,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 200").all();
+  const feedbacks = [];
+  for (const row of result.results || []) {
+    try {
+      const value = JSON.parse(row.value_json || "{}");
+      if (String(value.storeId) === String(store.id)) feedbacks.push({feedbackId:value.id || row.path.split("/").pop(),...value});
+    } catch {}
+  }
+  return response({success:true,feedbacks});
+}
+if (url.pathname === "/api/store/feedback" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const subject = String(body.subject || "").trim().slice(0,120);
+    const message = String(body.message || "").trim().slice(0,3000);
+    if (!subject || !message) return response({success:false,message:"Subject and message are required"},400);
+    const store = await env.DB.prepare("SELECT id,name,phone FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    const id = crypto.randomUUID(), now = new Date().toISOString(), path = "store_feedback/" + id;
+    const value = {id,storeId:store.id,role:"STORE",uid:authResult.user.id,name:store.name || authResult.user.name || "Store",phone:store.phone || authResult.user.phone || "",subject,message,status:"OPEN",adminReply:"",createdAt:now,updatedAt:now};
+    await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind(path,JSON.stringify(value),authResult.user.id,now,now).run();
+    return response({success:true,feedbackId:id,status:"OPEN"});
+  } catch {
+    return response({success:false,message:"Could not submit Store feedback"},500);
+  }
+}
+
+// STORE: EARNINGS LEDGER (computed from authoritative D1 orders and Admin commission settings)
+if (url.pathname === "/api/store/earnings" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const store = await env.DB.prepare("SELECT id,name FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
+    let settings = {};
+    try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const [ordersResult, payoutsResult] = await Promise.all([
+      env.DB.prepare(`
+        SELECT id,status,payment_status,subtotal_paise,discount_paise,created_at,updated_at
+        FROM orders WHERE store_id=? ORDER BY created_at DESC LIMIT 500
+      `).bind(store.id).all(),
+      env.DB.prepare(`
+        SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_at,updated_at,paid_at
+        FROM store_payouts WHERE store_id=? ORDER BY created_at DESC LIMIT 200
+      `).bind(store.id).all()
+    ]);
+    const ledger = (ordersResult.results || []).map(order => {
+      const delivered = String(order.status).toLowerCase() === "delivered";
+      const paymentSettled = ["paid","verified","completed"].includes(String(order.payment_status || "").toLowerCase());
+      const eligible = delivered && paymentSettled;
+      const grossAmount = eligible ? Math.max(0, Number(order.subtotal_paise || 0) - Number(order.discount_paise || 0)) : 0;
+      const commissionAmount = Math.round(grossAmount * commissionPercent / 100);
+      return {
+        orderId: order.id, storeId: store.id, storeName: store.name,
+        orderStatus: String(order.status || "").toUpperCase(),
+        paymentStatus: String(order.payment_status || "").toUpperCase(),
+        ledgerStatus: eligible ? "ACTIVE" : delivered ? "PENDING_PAYMENT" : "REVERSED",
+        grossAmount, commissionPercentage: commissionPercent,
+        commissionAmount, storeEarning: Math.max(0, grossAmount - commissionAmount),
+        commissionRuleSource: "GLOBAL", commissionDeducted: eligible,
+        createdAt: order.created_at, updatedAt: order.updated_at
+      };
+    });
+    const payouts = payoutsResult.results || [];
+    const gross = ledger.reduce((sum,row)=>sum+row.grossAmount,0);
+    const commission = ledger.reduce((sum,row)=>sum+row.commissionAmount,0);
+    const storeEarning = ledger.reduce((sum,row)=>sum+row.storeEarning,0);
+    const reservedPayouts = payouts.filter(p=>["PENDING","APPROVED","PAID","PROCESSING"].includes(String(p.status).toUpperCase())).reduce((sum,p)=>sum+Number(p.amount_paise||0),0);
+    return response({
+      success:true, commissionRules:{globalCommissionPercent:commissionPercent,globalRuleEnabled:true,allowLossMakingProducts:false},
+      ledger, payouts, totals:{grossAmountPaise:gross,commissionAmountPaise:commission,storeEarningPaise:storeEarning,payoutReservedPaise:reservedPayouts,availablePaise:Math.max(0,storeEarning-reservedPayouts)}
+    });
+  } catch {
+    return response({ success:false, message:"Could not load Store earnings" },500);
+  }
+}
+
+// STORE: PAYOUT REQUESTS
+if (url.pathname === "/api/store/payouts" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  const store = await env.DB.prepare("SELECT id,name,phone,upi_id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+  if (!store) return response({success:false,message:"Store profile not found"},404);
+  const result = await env.DB.prepare("SELECT id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_at,updated_at,paid_at FROM store_payouts WHERE store_id=? ORDER BY created_at DESC LIMIT 200").bind(store.id).all();
+  return response({success:true,payouts:(result.results||[]).map(p=>({...p,store_name:store.name,store_phone:store.phone,store_upi_id:store.upi_id}))});
+}
+if (url.pathname === "/api/store/payouts" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const amountPaise = Number.isSafeInteger(Number(body.amount_paise))
+      ? Number(body.amount_paise)
+      : Math.round(Number(body.amount || 0) * 100);
+    if (!Number.isSafeInteger(amountPaise) || amountPaise < 1000 || amountPaise > 5000000) {
+      return response({success:false,message:"Payout amount must be between ₹10 and ₹50,000"},400);
+    }
+    const store = await env.DB.prepare("SELECT id,status,approved,suspended,upi_id FROM stores WHERE owner_id=? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({success:false,message:"Store profile not found"},404);
+    if (store.status !== "active" || Number(store.approved)!==1 || Number(store.suspended)===1) {
+      return response({success:false,message:"Only an approved active Store can request payout"},403);
+    }
+    if (!String(store.upi_id||"").trim()) return response({success:false,message:"Add a Store UPI ID before requesting payout"},400);
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first();
+    let settings = {};
+    try { settings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const commissionPercent = Math.max(0, Math.min(100, Number(settings.commissionPercent ?? 5)));
+    const id = crypto.randomUUID(), now = new Date().toISOString();
+    const inserted = await env.DB.prepare(`
+      INSERT INTO store_payouts
+      (id,store_id,amount_paise,status,payment_reference,payment_mode,admin_note,created_by,created_at,updated_at)
+      SELECT ?,?,?, 'PENDING','', 'UPI', '', ?, ?, ?
+      WHERE ? <=
+        COALESCE((SELECT SUM(MAX(0, subtotal_paise-discount_paise) * (1.0-?/100.0))
+          FROM orders WHERE store_id=? AND LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')),0)
+        - COALESCE((SELECT SUM(amount_paise) FROM store_payouts
+          WHERE store_id=? AND UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')),0)
+    `).bind(id,store.id,amountPaise,authResult.user.id,now,now,amountPaise,commissionPercent,store.id,store.id).run();
+    if (inserted.meta.changes !== 1) return response({success:false,message:"Requested amount exceeds your available settled earnings"},409);
+    return response({success:true,payoutId:id,status:"PENDING",amount_paise:amountPaise,message:"Payout request sent to Admin"});
+  } catch {
+    return response({success:false,message:"Could not submit Store payout request"},500);
+  }
+}
+
+// STORE: OPEN/CLOSED STATUS
+if (url.pathname === "/api/store/open-status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const isOpen = body.is_open === true || body.is_open === 1;
+    const store = await env.DB.prepare("SELECT id, status, approved, suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) {
+      return response({ success: false, message: "Store must be approved and active before opening" }, 403);
+    }
+    await env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(isOpen ? 1 : 0, new Date().toISOString(), store.id, authResult.user.id).run();
+    return response({ success: true, is_open: isOpen });
+  } catch {
+    return response({ success: false, message: "Could not update store availability" }, 500);
+  }
+}
+
+// STORE: ORDER STATUS TRANSITIONS (accept and start preparation only)
+if (url.pathname === "/api/store/orders/status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const nextStatus = String(body.status || "").trim().toLowerCase();
+    if (!orderId || !["confirmed", "preparing"].includes(nextStatus)) {
+      return response({ success: false, message: "Valid order ID and status required" }, 400);
+    }
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT id, status FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    const allowed = (order.status === "placed" && nextStatus === "confirmed") ||
+      (order.status === "confirmed" && nextStatus === "preparing");
+    if (!allowed) return response({ success: false, message: "Invalid order transition", current_status: order.status }, 409);
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare("UPDATE orders SET status = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ?").bind(nextStatus, now, orderId, store.id, order.status).run();
+    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, nextStatus, "Store updated order status", now).run();
+    return response({ success: true, order_id: orderId, status: nextStatus });
+  } catch {
+    return response({ success: false, message: "Could not update order status" }, 500);
+  }
+}
+
+// STORE: REJECT ORDER BEFORE PICKUP ONLY
+if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["store"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const orderId = String(body.order_id || "").trim();
+    const reason = String(body.reason || "Rejected by store").trim().slice(0, 500);
+    if (!orderId) return response({ success: false, message: "Order ID required" }, 400);
+    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Store profile not found" }, 404);
+    const order = await env.DB.prepare("SELECT id, status, cancellation_locked FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    if (!order) return response({ success: false, message: "Order not found" }, 404);
+    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(order.status)) {
+      return response({ success: false, message: "Order can no longer be rejected by the store" }, 409);
+    }
+    const now = new Date().toISOString();
+    const updated = await env.DB.prepare("UPDATE orders SET status = 'cancelled', cancelled_by = 'store', cancel_reason = ?, updated_at = ? WHERE id = ? AND store_id = ? AND status = ? AND cancellation_locked = 0").bind(reason, now, orderId, store.id, order.status).run();
+    if (updated.meta.changes !== 1) return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    await env.DB.prepare("INSERT INTO order_events (id, order_id, actor_id, old_status, new_status, note, created_at) VALUES (?, ?, ?, ?, 'cancelled', ?, ?)").bind(crypto.randomUUID(), orderId, authResult.user.id, order.status, reason, now).run();
+    return response({ success: true, order_id: orderId, status: "cancelled" });
+  } catch {
+    return response({ success: false, message: "Could not reject order" }, 500);
+  }
+}
+
 // STORE: PRODUCT MANAGEMENT
 const productPath = url.pathname;
 const productPrefix = "/api/store/products";
@@ -966,7 +1613,9 @@ if (
     // GET: LIST STORE PRODUCTS
     if (productPath === productPrefix && request.method === "GET") {
       const result = await env.DB.prepare(`
-        SELECT id, name, description, price_paise, stock, image_key, active, created_at
+        SELECT id, name, description, price_paise, mrp_paise, discount_percent,
+               category, search_keywords, stock, image_key, active, available,
+               admin_approved, approval_status, rejection_reason, created_at, updated_at
         FROM products
         WHERE store_id = ? AND active = 1
         ORDER BY created_at DESC
@@ -987,17 +1636,23 @@ if (
       const price = Number(body.price);
       const stock = Number(body.stock);
       const imageKey = String(body.image_key || "").trim();
+      const mrp = Number(body.mrp ?? price);
+      const category = String(body.category || "").trim().slice(0, 100);
+      const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
+      const discountPercent = Number(body.discount_percent || 0);
 
       if (
         !name || name.length > 150 ||
         !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
+        !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
         description.length > 2000 ||
         imageKey.length > 500
       ) {
         return response({
           success: false,
-          message: "Valid name, price and stock required"
+          message: "Valid name, price, MRP, discount and stock required"
         }, 400);
       }
 
@@ -1006,11 +1661,13 @@ if (
 
       await env.DB.prepare(`
         INSERT INTO products
-        (id, store_id, name, description, price_paise, stock, image_key, active)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+        (id, store_id, name, description, price_paise, mrp_paise, discount_percent,
+         category, search_keywords, stock, image_key, active, available, admin_approved, approval_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1, 0, 'PENDING')
       `).bind(
         id, store.id, name, description,
-        pricePaise, stock, imageKey || null
+        pricePaise, Math.round(mrp * 100), Math.round(discountPercent),
+        category, searchKeywords, stock, imageKey || null
       ).run();
 
       return response({
@@ -1038,28 +1695,37 @@ if (
       const price = Number(body.price);
       const stock = Number(body.stock);
       const imageKey = String(body.image_key || "").trim();
+      const mrp = Number(body.mrp ?? price);
+      const category = String(body.category || "").trim().slice(0, 100);
+      const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
+      const discountPercent = Number(body.discount_percent || 0);
+      const available = body.available === false || body.available === 0 ? 0 : 1;
 
       if (
         !name || name.length > 150 ||
         !Number.isFinite(price) || price <= 0 ||
+        !Number.isFinite(mrp) || mrp < price ||
         !Number.isInteger(stock) || stock < 0 ||
+        !Number.isFinite(discountPercent) || discountPercent < 0 || discountPercent > 100 ||
         description.length > 2000 ||
         imageKey.length > 500
       ) {
         return response({
           success: false,
-          message: "Valid name, price and stock required"
+          message: "Valid name, price, MRP, discount and stock required"
         }, 400);
       }
 
       const result = await env.DB.prepare(`
         UPDATE products
-        SET name = ?, description = ?, price_paise = ?,
-            stock = ?, image_key = ?
+        SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
+            discount_percent = ?, category = ?, search_keywords = ?,
+            stock = ?, image_key = ?, available = ?, updated_at = ?
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
-        name, description, Math.round(price * 100),
-        stock, imageKey || null, productId, store.id
+        name, description, Math.round(price * 100), Math.round(mrp * 100),
+        Math.round(discountPercent), category, searchKeywords,
+        stock, imageKey || null, available, new Date().toISOString(), productId, store.id
       ).run();
 
       if (result.meta.changes === 0) {
@@ -1109,174 +1775,215 @@ if (
   }
 }
 
-// CUSTOMER: SERVER-AUTHORITATIVE, MULTI-STORE CHECKOUT.
-if (url.pathname === "/api/orders" && request.method === "POST") {
+// CUSTOMER: CREATE ORDER
+if (
+  url.pathname === "/api/orders" &&
+  request.method === "POST"
+) {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
+
   const roleError = checkRole(authResult.user, ["customer"]);
   if (roleError) return roleError;
+
   try {
     const body = await request.json();
-    const key = String(body.idempotency_key || "").trim();
-    const method = String(body.payment_method || "").toUpperCase();
-    const address = String(body.address || "").trim().slice(0,500);
-    const phone = String(body.phone || "").replace(/\D/g,"").slice(-10);
-    const lat = body.delivery_latitude == null ? null : Number(body.delivery_latitude);
-    const lng = body.delivery_longitude == null ? null : Number(body.delivery_longitude);
-    const slot = String(body.delivery_slot || "EXPRESS_15").slice(0,60);
-    const expected = Number(body.expected_total_paise);
-    if (!/^[A-Za-z0-9_-]{16,100}$/.test(key)) return response({success:false,message:"Checkout session expired. Please retry."},400);
-    if (!["COD","UPI","WALLET"].includes(method)) return response({success:false,message:"Card payments are not connected yet. Choose COD, UPI or Wallet."},400);
-    if (address.length<6 || !/^[6-9][0-9]{9}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit mobile number are required."},400);
-    if ((lat!==null&&(!Number.isFinite(lat)||lat < -90||lat>90))||(lng!==null&&(!Number.isFinite(lng)||lng < -180||lng>180))||((lat===null)!==(lng===null))) return response({success:false,message:"Invalid delivery location."},400);
-    if (!Array.isArray(body.items)||body.items.length<1||body.items.length>60) return response({success:false,message:"Cart must contain between 1 and 60 items."},400);
-    if (!Number.isSafeInteger(expected)||expected<1) return response({success:false,message:"Invalid checkout total. Refresh the cart."},400);
 
-    const deriveDeliveryOtp=async(checkoutId)=>{
-      const hmacKey=await crypto.subtle.importKey("raw",new TextEncoder().encode(String(env.JWT_SECRET||"")), {name:"HMAC",hash:"SHA-256"}, false, ["sign"]);
-      const signature=await crypto.subtle.sign("HMAC",hmacKey,new TextEncoder().encode(checkoutId));
-      const value=new DataView(signature).getUint32(0,false);
-      return String(value%9000+1000);
-    };
-    const prior=await env.DB.prepare("SELECT id,total_paise,payment_method,cashback_paise FROM customer_checkout_requests WHERE customer_id=? AND idempotency_key=? LIMIT 1").bind(authResult.user.id,key).first();
-    if(prior){
-      const deliveryOtp=await deriveDeliveryOtp(prior.id);
-      const expiryRow=await env.DB.prepare("SELECT delivery_otp_expires_at FROM orders WHERE checkout_request_id=? LIMIT 1").bind(prior.id).first();
-      let expiry=expiryRow?.delivery_otp_expires_at||"";
-      if(!expiry||Date.parse(expiry)<=Date.now()){
-        const renewed=new Date(Date.now()+24*60*60*1000).toISOString();
-        const otpBuffer=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
-        const otpHash=Array.from(new Uint8Array(otpBuffer)).map(b=>b.toString(16).padStart(2,"0")).join("");
-        await env.DB.prepare("UPDATE orders SET delivery_otp_hash=?,delivery_otp_expires_at=? WHERE checkout_request_id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(otpHash,renewed,prior.id).run();
-        expiry=renewed;
+    const storeId = String(body.store_id || "").trim();
+    const items = body.items;
+    const deliveryLatitude = Number(body.delivery_latitude);
+    const deliveryLongitude = Number(body.delivery_longitude);
+
+    if (
+      !storeId ||
+      !Array.isArray(items) ||
+      items.length === 0 ||
+      items.length > 30
+    ) {
+      return response({
+        success: false,
+        message: "Valid store ID and order items required"
+      }, 400);
+    }
+if (
+  !Number.isFinite(deliveryLatitude) ||
+  !Number.isFinite(deliveryLongitude) ||
+  deliveryLatitude < -90 ||
+  deliveryLatitude > 90 ||
+  deliveryLongitude < -180 ||
+  deliveryLongitude > 180
+) {
+  return response({
+    success: false,
+    message: "Valid delivery location is required"
+  }, 400);
+}
+
+    // Verify active store
+    const store = await env.DB.prepare(`
+      SELECT id FROM stores
+      WHERE id = ? AND status = 'active'
+      LIMIT 1
+    `).bind(storeId).first();
+
+    if (!store) {
+      return response({
+        success: false,
+        message: "Store not found or inactive"
+      }, 404);
+    }
+
+    // Combine duplicate product IDs
+    const quantities = new Map();
+
+    for (const item of items) {
+      const productId = String(item.product_id || "").trim();
+      const quantity = Number(item.quantity);
+
+      if (
+        !productId ||
+        !Number.isInteger(quantity) ||
+        quantity < 1 ||
+        quantity > 100
+      ) {
+        return response({
+          success: false,
+          message: "Invalid product ID or quantity"
+        }, 400);
       }
-      const orders=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(prior.id).all();
-      return response({success:true,idempotent:true,checkout_id:prior.id,delivery_otp:deliveryOtp,delivery_otp_expires_at:expiry,total_paise:prior.total_paise,payment_method:prior.payment_method,cashback_paise:Number(prior.cashback_paise||0),orders:orders.results||[]});
+
+      quantities.set(
+        productId,
+        (quantities.get(productId) || 0) + quantity
+      );
     }
 
-    const map=new Map();
-    for(const raw of body.items){
-      const storeId=String(raw.store_id||"").trim(), productId=String(raw.product_id||"").trim(), qty=Number(raw.quantity);
-      if(!storeId||!productId||!Number.isInteger(qty)||qty<1||qty>100) return response({success:false,message:"Cart contains an invalid product or quantity."},400);
-      const k=storeId+"::"+productId, total=(map.get(k)||0)+qty;
-      if(total>100) return response({success:false,message:"Maximum 100 units per product."},400);
-      map.set(k,total);
+    const orderItems = [];
+    let subtotalPaise = 0;
+
+    // Read trusted prices from database
+    for (const [productId, quantity] of quantities) {
+      const product = await env.DB.prepare(`
+        SELECT id, name, price_paise, stock
+        FROM products
+        WHERE id = ?
+          AND store_id = ?
+          AND active = 1
+        LIMIT 1
+      `).bind(productId, storeId).first();
+
+      if (!product) {
+        return response({
+          success: false,
+          message: "Product not found or inactive",
+          productId
+        }, 404);
+      }
+
+      if (product.stock < quantity) {
+        return response({
+          success: false,
+          message: "Insufficient product stock",
+          product: product.name,
+          availableStock: product.stock
+        }, 409);
+      }
+
+      const lineTotal = product.price_paise * quantity;
+
+      if (!Number.isSafeInteger(lineTotal)) {
+        return response({
+          success: false,
+          message: "Invalid product price"
+        }, 400);
+      }
+
+      subtotalPaise += lineTotal;
+
+      orderItems.push({
+        productId: product.id,
+        name: product.name,
+        quantity,
+        unitPrice: product.price_paise
+      });
     }
-    const items=Array.from(map.entries()).map(([k,quantity])=>{const [store_id,product_id]=k.split("::");return {store_id,product_id,quantity};});
-    const storeIds=[...new Set(items.map(x=>x.store_id))];
-    if(storeIds.length>10) return response({success:false,message:"Maximum 10 stores per checkout."},400);
 
-    const storeRows=await env.DB.prepare("SELECT id,name,is_open FROM stores WHERE id IN ("+storeIds.map(()=>"?").join(",")+") AND status='active' AND approved=1 AND suspended=0").bind(...storeIds).all();
-    if((storeRows.results||[]).length!==storeIds.length || (storeRows.results||[]).some(s=>Number(s.is_open)!==1)) return response({success:false,message:"One or more stores are not approved or currently open."},409);
-
-    const priced=[];
-    for(const item of items){
-      const p=await env.DB.prepare("SELECT id,store_id,name,price_paise,stock FROM products WHERE id=? AND store_id=? AND active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' LIMIT 1").bind(item.product_id,item.store_id).first();
-      if(!p) return response({success:false,message:"A product is no longer approved or available.",product_id:item.product_id},409);
-      if(Number(p.stock)<item.quantity) return response({success:false,message:"Insufficient stock for "+p.name,available_stock:Number(p.stock)},409);
-      const line=Number(p.price_paise)*item.quantity;
-      if(!Number.isSafeInteger(line)||line<0) return response({success:false,message:"Invalid product price."},409);
-      priced.push({...item,name:p.name,unit_price_paise:Number(p.price_paise),line_total_paise:line});
+    if (!Number.isSafeInteger(subtotalPaise)) {
+      return response({
+        success: false,
+        message: "Order total is invalid"
+      }, 400);
     }
-    const subtotals=new Map(); let subtotalPaise=0;
-    for(const item of priced){subtotals.set(item.store_id,(subtotals.get(item.store_id)||0)+item.line_total_paise);subtotalPaise+=item.line_total_paise;}
-    if(!Number.isSafeInteger(subtotalPaise)||subtotalPaise<1) return response({success:false,message:"Order subtotal is invalid."},400);
 
-    const settingsRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
-    let publicSettings={};
-    try{publicSettings=settingsRow?.value_json?JSON.parse(settingsRow.value_json):{};}catch{publicSettings={};}
-    const cfg=publicSettings&&typeof publicSettings==="object"&&!Array.isArray(publicSettings)?publicSettings:{};
-    const numberSetting=(name,fallback)=>Number.isFinite(Number(cfg[name]))?Number(cfg[name]):fallback;
-    const enabled=(name,fallback=true)=>cfg[name]===undefined?fallback:cfg[name]===true;
-    const allowCod=enabled("allowCod",true), allowUpi=enabled("allowUpi",true), allowWallet=enabled("allowWalletPayment",true);
-    if(method==="COD"&&!allowCod) return response({success:false,message:"Cash on Delivery is disabled by Admin."},403);
-    if(method==="UPI"&&!allowUpi) return response({success:false,message:"UPI payment is disabled by Admin."},403);
-    if(method==="WALLET"&&!allowWallet) return response({success:false,message:"Wallet payment is disabled by Admin."},403);
-    const minOrderPaise=Math.max(0,Math.round(numberSetting("minOrderAmount",0)*100));
-    if(subtotalPaise<minOrderPaise) return response({success:false,message:"Minimum order amount is ₹"+numberSetting("minOrderAmount",0)},409);
-    const deliveryChargePaise=Math.max(0,Math.round(numberSetting("deliveryCharge",25)*100));
-    const freeDeliveryAbovePaise=Math.max(0,Math.round(numberSetting("freeDeliveryAbove",299)*100));
-    const actualDeliveryFee=subtotalPaise>=freeDeliveryAbovePaise?0:deliveryChargePaise;
-    const handlingFeePaise=Math.max(0,Math.round(numberSetting("handlingFee",0)*100));
-    const requestedTip=Math.max(0,Math.round(Number(body.rider_tip||0)*100));
-    const riderTipPaise=enabled("allowRiderTip",true)?Math.min(50000,requestedTip):0;
-    const couponCode=String(body.coupon_code||"").trim().toUpperCase();
-    const activeCoupon=String(cfg.activeCouponCode||"GOSSAIGAON20").trim().toUpperCase();
-    const couponMinPaise=Math.max(0,Math.round(numberSetting("couponMinOrder",100)*100));
-    const couponValuePaise=Math.max(0,Math.round(numberSetting("activeCouponDiscount",20)*100));
-    const couponDiscountPaise=enabled("allowCoupons",true)&&couponCode&&couponCode===activeCoupon&&subtotalPaise>=couponMinPaise?Math.min(couponValuePaise,subtotalPaise):0;
-    const totalPaise=subtotalPaise+actualDeliveryFee+handlingFeePaise+riderTipPaise-couponDiscountPaise;
-    if(!Number.isSafeInteger(totalPaise)||totalPaise<1) return response({success:false,message:"Order total is invalid."},400);
-    if(expected!==totalPaise) return response({success:false,code:"CHECKOUT_PRICE_MISMATCH",message:"Checkout total changed. Review the updated delivery fee, coupon and tip before placing the order.",server_total_paise:totalPaise,pricing:{subtotal_paise:subtotalPaise,delivery_fee_paise:actualDeliveryFee,handling_fee_paise:handlingFeePaise,rider_tip_paise:riderTipPaise,discount_paise:couponDiscountPaise}},409);
-    const cashbackPaise=method==="WALLET"&&enabled("allowCashback",true)?Math.max(0,Math.round((subtotalPaise-couponDiscountPaise)*numberSetting("cashbackPercent",5)/100)):0;
+    // Delivery fee: temporarily zero
+    const deliveryFeePaise = 0;
+    const totalPaise = subtotalPaise + deliveryFeePaise;
 
-    const utr=String(body.utr||"").replace(/\s/g,"").slice(0,40);
-    if(method==="UPI"&&!/^[0-9]{12}$/.test(utr)) return response({success:false,message:"Enter a valid 12-digit UPI UTR."},400);
-    if(method!=="UPI"&&utr) return response({success:false,message:"UTR is only accepted for UPI orders."},400);
+    const orderId = crypto.randomUUID();
+    const now = new Date().toISOString();
 
-    const checkoutId=crypto.randomUUID(), now=new Date().toISOString();
-    const deliveryOtp=await deriveDeliveryOtp(checkoutId);
-    const otpHashBuffer=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
-    const deliveryOtpHash=Array.from(new Uint8Array(otpHashBuffer)).map(b=>b.toString(16).padStart(2,"0")).join("");
-    const deliveryOtpExpiresAt=new Date(Date.now()+24*60*60*1000).toISOString();
-    const payStatus=method==="WALLET"?"paid":method==="UPI"?"pending_verification":"pending";
-    const storeMarks=storeIds.map(()=>"?").join(",");
-    const productGuard=priced.map(()=>"(id=? AND store_id=? AND stock>=?)").join(" OR ");
-    const guardParams=[checkoutId,authResult.user.id,key,method.toLowerCase(),method==="UPI"?utr:"",totalPaise,cashbackPaise,now,...storeIds,storeIds.length];
-    for(const item of priced) guardParams.push(item.product_id,item.store_id,item.quantity);
-    guardParams.push(priced.length);
-    if(method==="WALLET") guardParams.push(authResult.user.id,totalPaise);
-    if(method==="UPI") guardParams.push(utr);
-    const guardSql="INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,cashback_paise,created_at) SELECT ?,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM stores WHERE id IN ("+storeMarks+") AND status='active' AND approved=1 AND suspended=0 AND is_open=1)=? AND (SELECT COUNT(*) FROM products WHERE active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' AND ("+productGuard+"))=?"+
-      (method==="WALLET"?" AND EXISTS(SELECT 1 FROM wallet_accounts WHERE customer_id=? AND balance_paise>=?)":"")+
-      (method==="UPI"?" AND NOT EXISTS(SELECT 1 FROM orders WHERE transaction_id=? AND payment_method='upi')":"");
+    const statements = [];
 
-    const orderInsertSql="INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,created_at,updated_at,transaction_id,delivery_otp_hash,delivery_otp_expires_at,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) SELECT ?,?,?, 'pending', "+Array(21).fill("?").join(",")+" WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)";
-    const statements=[env.DB.prepare(guardSql).bind(...guardParams)];
-    let firstStore=true, remainingCoupon=couponDiscountPaise;
-    for(const storeId of storeIds){
-      const orderId=crypto.randomUUID(), subtotal=subtotals.get(storeId)||0;
-      const isFirst=firstStore; firstStore=false;
-      const storeCoupon=Math.min(remainingCoupon,subtotal); remainingCoupon-=storeCoupon;
-      const storeDelivery=isFirst?actualDeliveryFee:0;
-      const storeHandling=isFirst?handlingFeePaise:0;
-      const storeTip=isFirst?riderTipPaise:0;
-      const storeTotal=subtotal+storeDelivery+storeHandling+storeTip-storeCoupon;
-      statements.push(env.DB.prepare(orderInsertSql).bind(
-        orderId,authResult.user.id,storeId,subtotal,storeDelivery,storeTotal,payStatus,method.toLowerCase(),lat,lng,now,now,method==="UPI"?utr:"",deliveryOtpHash,deliveryOtpExpiresAt,checkoutId,checkoutId,address,phone,slot,storeCoupon,storeHandling,storeTip,storeCoupon?couponCode:"",checkoutId,authResult.user.id
+    statements.push(env.DB.prepare(`
+      INSERT INTO orders (
+        id, customer_id, store_id, rider_id,
+        status, subtotal_paise, delivery_fee_paise,
+        total_paise, payment_status, payment_method,
+        pickup_code_hash, delivery_latitude, delivery_longitude, created_at, updated_at
+      )
+      VALUES (?, ?, ?, NULL, 'pending', ?, ?, ?, 'pending', NULL, NULL, ?, ?, ?, ?)
+    `).bind(
+      orderId,
+      authResult.user.id,
+      storeId,
+      subtotalPaise,
+      deliveryFeePaise,
+      totalPaise,
+      deliveryLatitude,
+      deliveryLongitude,
+      now,
+      now
+    ));
+
+    for (const item of orderItems) {
+      statements.push(env.DB.prepare(`
+        INSERT INTO order_items (
+          id, order_id, product_id,
+          product_name, quantity, unit_price_paise
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).bind(
+        crypto.randomUUID(),
+        orderId,
+        item.productId,
+        item.name,
+        item.quantity,
+        item.unitPrice
       ));
-      for(const item of priced.filter(x=>x.store_id===storeId)){
-        statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) SELECT ?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(crypto.randomUUID(),orderId,item.product_id,item.name,item.quantity,item.unit_price_paise,orderId,checkoutId));
-        statements.push(env.DB.prepare("UPDATE products SET stock=stock-?,updated_at=? WHERE id=? AND store_id=? AND stock>=? AND EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(item.quantity,now,item.product_id,storeId,item.quantity,orderId,checkoutId));
-      }
-      statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,?,?,NULL,'pending','Customer checkout created',? WHERE EXISTS(SELECT 1 FROM orders WHERE id=? AND checkout_request_id=?)").bind(crypto.randomUUID(),orderId,authResult.user.id,now,orderId,checkoutId));
     }
-    if(method==="WALLET"){
-      statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=? AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(totalPaise,now,authResult.user.id,totalPaise,checkoutId,authResult.user.id));
-      statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Paid for Chutki multi-store order','ORDER',?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(crypto.randomUUID(),authResult.user.id,totalPaise,checkoutId,authResult.user.id,now,checkoutId,authResult.user.id));
-      if(cashbackPaise>0){
-        statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(cashbackPaise,now,authResult.user.id,checkoutId,authResult.user.id));
-        statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Chutki order cashback','ORDER_CASHBACK',?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(crypto.randomUUID(),authResult.user.id,cashbackPaise,checkoutId,authResult.user.id,now,checkoutId,authResult.user.id));
-      }
-    }
-    statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer' AND EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?)").bind(phone,authResult.user.id,checkoutId,authResult.user.id));
-    statements.push(env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,updated_at) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM customer_checkout_requests WHERE id=? AND customer_id=?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,updated_at=excluded.updated_at").bind(authResult.user.id,address,String(body.location_link||"").slice(0,500),now,checkoutId,authResult.user.id));
 
-    const results=await env.DB.batch(statements);
-    if(Number(results[0]?.meta?.changes||0)!==1){
-      if(method==="UPI"){
-        const duplicate=await env.DB.prepare("SELECT id FROM orders WHERE transaction_id=? AND payment_method='upi' LIMIT 1").bind(utr).first();
-        if(duplicate) return response({success:false,message:"This UPI UTR has already been used."},409);
+    // Save order and all items in one D1 batch
+    await env.DB.batch(statements);
+
+    return response({
+      success: true,
+      message: "Order created successfully",
+      order: {
+        id: orderId,
+        status: "pending",
+        subtotal_paise: subtotalPaise,
+        delivery_fee_paise: deliveryFeePaise,
+        total_paise: totalPaise,
+        payment_status: "pending",
+        items: orderItems
       }
-      if(method==="WALLET") return response({success:false,message:"Insufficient wallet balance or stock changed. Refresh and retry."},409);
-      return response({success:false,message:"Store availability or product stock changed. Refresh and retry."},409);
-    }
-    const created=await env.DB.prepare("SELECT o.id,o.store_id,s.name AS store_name,o.status,o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,o.transaction_id,o.created_at FROM orders o LEFT JOIN stores s ON s.id=o.store_id WHERE o.checkout_request_id=? ORDER BY o.created_at,o.store_id").bind(checkoutId).all();
-    return response({success:true,message:"Order placed successfully.",checkout_id:checkoutId,batch_group_id:checkoutId,delivery_otp:deliveryOtp,delivery_otp_expires_at:deliveryOtpExpiresAt,total_paise:totalPaise,cashback_paise:cashbackPaise,payment_method:method.toLowerCase(),payment_status:payStatus,pricing:{subtotal_paise:subtotalPaise,delivery_fee_paise:actualDeliveryFee,handling_fee_paise:handlingFeePaise,rider_tip_paise:riderTipPaise,discount_paise:couponDiscountPaise},orders:created.results||[],note:method==="UPI"?"UPI is pending manual Admin verification. Cashback is credited only after payment verification.":method==="WALLET"?"Wallet debit and eligible cashback were committed atomically.":"Cash on delivery selected."},201);
-  } catch(error) {
-    const msg=String(error?.message||"");
-    if(msg.toLowerCase().includes("unique")) return response({success:false,message:"This checkout or UPI transaction was already submitted. Refresh order history."},409);
-    return response({success:false,message:"Order creation failed. Please retry."},500);
+    }, 201);
+
+  } catch (error) {
+    return response({
+      success: false,
+      message: "Order creation failed"
+    }, 500);
   }
 }
 
@@ -1294,36 +2001,19 @@ if (
   try {
     const result = await env.DB.prepare(`
       SELECT
-        o.id,
-        o.store_id,
-        s.name AS store_name,
-        o.rider_id,
-        o.status,
-        o.subtotal_paise,
-        o.delivery_fee_paise,
-        o.total_paise,
-        o.payment_status,
-        o.payment_method,
-        o.transaction_id,
-        o.payment_reference,
-        o.delivery_latitude,
-        o.delivery_longitude,
-        o.customer_address,
-        o.customer_phone,
-        o.batch_group_id,
-        o.checkout_request_id,
-        o.delivery_slot,
-        o.discount_paise,
-        o.handling_fee_paise,
-        o.rider_tip_paise,
-        o.coupon_code,
-        o.delivery_otp_expires_at,
-        o.created_at,
-        o.updated_at
-      FROM orders o
-      LEFT JOIN stores s ON s.id = o.store_id
-      WHERE o.customer_id = ?
-      ORDER BY o.created_at DESC
+        id,
+        store_id,
+        status,
+        subtotal_paise,
+        delivery_fee_paise,
+        total_paise,
+        payment_status,
+        payment_method,
+        created_at,
+        updated_at
+      FROM orders
+      WHERE customer_id = ?
+      ORDER BY created_at DESC
       LIMIT 50
     `).bind(authResult.user.id).all();
 
@@ -1335,29 +2025,13 @@ if (
           product_id,
           product_name,
           quantity,
-          oi.unit_price_paise,
-          p.image_key
-        FROM order_items oi
-        LEFT JOIN products p ON p.id=oi.product_id
-        WHERE oi.order_id = ?
+          unit_price_paise
+        FROM order_items
+        WHERE order_id = ?
       `).bind(order.id).all();
-      let deliveryOtp = "";
-      if (order.checkout_request_id && !["delivered","cancelled"].includes(String(order.status||"").toLowerCase())) {
-        const hmacKey = await crypto.subtle.importKey("raw",new TextEncoder().encode(String(env.JWT_SECRET||"")),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
-        const signature = await crypto.subtle.sign("HMAC",hmacKey,new TextEncoder().encode(String(order.checkout_request_id)));
-        const otpValue = new DataView(signature).getUint32(0,false);
-        deliveryOtp = String(otpValue%9000+1000);
-        if (!order.delivery_otp_expires_at || Date.parse(order.delivery_otp_expires_at)<=Date.now()) {
-          const renewed = new Date(Date.now()+24*60*60*1000).toISOString();
-          const digest = await crypto.subtle.digest("SHA-256",new TextEncoder().encode(deliveryOtp));
-          const hash = Array.from(new Uint8Array(digest)).map(b=>b.toString(16).padStart(2,"0")).join("");
-          await env.DB.prepare("UPDATE orders SET delivery_otp_hash=?,delivery_otp_expires_at=? WHERE checkout_request_id=? AND LOWER(status) NOT IN ('delivered','cancelled')").bind(hash,renewed,order.checkout_request_id).run();
-          order.delivery_otp_expires_at = renewed;
-        }
-      }
+
       orders.push({
         ...order,
-        delivery_otp: deliveryOtp,
         items: itemResult.results || []
       });
     }
@@ -1406,12 +2080,18 @@ if (
       SELECT
         id,
         customer_id,
+        rider_id,
         status,
         subtotal_paise,
         delivery_fee_paise,
         total_paise,
         payment_status,
         payment_method,
+        customer_address,
+        customer_phone,
+        delivery_latitude,
+        delivery_longitude,
+        cancel_reason,
         created_at,
         updated_at
       FROM orders
@@ -1513,8 +2193,8 @@ if (
 
     const now = new Date().toISOString();
 
-const randomPickupValue = crypto.getRandomValues(new Uint32Array(1))[0];
-const pickupCode = String((randomPickupValue % 9000) + 1000);
+const randomCode = crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000;
+const pickupCode = String(randomCode);
 
 const hashBuffer = await crypto.subtle.digest(
   "SHA-256",
@@ -1597,7 +2277,7 @@ if (
     if (!orderId || !/^\d{4}$/.test(pickupCode)) {
       return response({
         success: false,
-        message: "Valid order ID and 4-digit pickup code required"
+        message: "Valid order ID and 6-digit pickup code required"
       }, 400);
     }
 
@@ -1639,55 +2319,25 @@ if (
       .map(b => b.toString(16).padStart(2, "0"))
       .join("");
 
-    const now = new Date().toISOString();
-
     if (submittedHash !== order.pickup_code_hash) {
-      const failedAttempt = await env.DB.prepare(`
-        INSERT INTO rider_security_logs
-        (id, rider_id, order_id, event_type, attempted_action, result, created_at)
-        SELECT ?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'FAILED', CURRENT_TIMESTAMP
-        WHERE (
-          SELECT COUNT(*) FROM rider_security_logs
-          WHERE rider_id = ?
-            AND order_id = ?
-            AND event_type = 'PICKUP_CODE_ATTEMPT'
-            AND result = 'FAILED'
-            AND created_at >= datetime('now', '-15 minutes')
-        ) < 5
-      `).bind(
-        crypto.randomUUID(),
-        authResult.user.id,
-        orderId,
-        authResult.user.id,
-        orderId
-      ).run();
-
-      if (failedAttempt.meta.changes !== 1) {
-        return response({
-          success: false,
-          message: "Too many incorrect pickup codes. Try again after 15 minutes."
-        }, 429);
-      }
-
       return response({
         success: false,
         message: "Incorrect pickup code"
       }, 403);
     }
 
+    const now = new Date().toISOString();
+
     const update = await env.DB.prepare(`
       UPDATE orders
       SET status = 'picked_up',
           pickup_code_hash = NULL,
-          pickup_verified_at = ?,
-          cancellation_locked = 1,
           updated_at = ?
       WHERE id = ?
         AND rider_id = ?
         AND status = 'ready_for_pickup'
         AND pickup_code_hash = ?
     `).bind(
-      now,
       now,
       orderId,
       authResult.user.id,
@@ -1701,26 +2351,19 @@ if (
       }, 409);
     }
 
-    await env.DB.batch([
-      env.DB.prepare(`
-        INSERT INTO order_events
-        (id, order_id, actor_id, old_status, new_status, note, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).bind(
-        crypto.randomUUID(),
-        orderId,
-        authResult.user.id,
-        "ready_for_pickup",
-        "picked_up",
-        "Pickup code verified by rider",
-        now
-      ),
-      env.DB.prepare(`
-        INSERT INTO rider_security_logs
-        (id, rider_id, order_id, event_type, attempted_action, result, created_at)
-        VALUES (?, ?, ?, 'PICKUP_CODE_ATTEMPT', 'VERIFY_PICKUP', 'SUCCESS', CURRENT_TIMESTAMP)
-      `).bind(crypto.randomUUID(), authResult.user.id, orderId)
-    ]);
+    await env.DB.prepare(`
+      INSERT INTO order_events
+      (id, order_id, actor_id, old_status, new_status, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      crypto.randomUUID(),
+      orderId,
+      authResult.user.id,
+      "ready_for_pickup",
+      "picked_up",
+      "Pickup code verified by rider",
+      now
+    ).run();
 
     return response({
       success: true,
@@ -2044,55 +2687,7 @@ if (url.pathname === "/api/rider/earnings" && request.method === "GET") {
   }
 }
 
-// RIDER: UPDATE LOCATION FOR ONE ASSIGNED ORDER AND OPTIONALLY SAVE A TRAIL.
-    const orderLocationMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/location$/);
-    if (orderLocationMatch && request.method === "POST") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      const roleError = checkRole(authResult.user, ["rider"]);
-      if (roleError) return roleError;
-      const accessError = await checkRiderOperationalAccess(authResult.user, env);
-      if (accessError) return accessError;
-
-      try {
-        const body = await request.json();
-        const orderId = decodeURIComponent(orderLocationMatch[1]);
-        const latitude = Number(body.latitude ?? body.lat);
-        const longitude = Number(body.longitude ?? body.lng);
-        const accuracy = body.accuracy == null ? null : Number(body.accuracy);
-        if (!Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
-            !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
-            (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 10000))) {
-          return response({ success: false, message: "Invalid GPS coordinates." }, 400);
-        }
-
-        const owned = await env.DB.prepare(
-          "SELECT id FROM orders WHERE id = ? AND rider_id = ? LIMIT 1"
-        ).bind(orderId, authResult.user.id).first();
-        if (!owned) return response({ success: false, message: "Order is not assigned to this rider." }, 403);
-
-        const now = new Date().toISOString();
-        const statements = [
-          env.DB.prepare(
-            "UPDATE orders SET rider_latitude = ?, rider_longitude = ?, rider_accuracy = ?, updated_at = ? WHERE id = ? AND rider_id = ?"
-          ).bind(latitude, longitude, accuracy, now, orderId, authResult.user.id),
-          env.DB.prepare(
-            "UPDATE users SET current_latitude = ?, current_longitude = ? WHERE id = ? AND role = 'rider'"
-          ).bind(latitude, longitude, authResult.user.id)
-        ];
-        if (body.saveTrail !== false) {
-          statements.push(env.DB.prepare(
-            "INSERT INTO rider_order_location_history (id, order_id, rider_id, latitude, longitude, accuracy, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
-          ).bind(crypto.randomUUID(), orderId, authResult.user.id, latitude, longitude, accuracy, now));
-        }
-        await env.DB.batch(statements);
-        return response({ success: true, message: "Order location updated." });
-      } catch {
-        return response({ success: false, message: "Could not update order location." }, 500);
-      }
-    }
-
-    // RIDER: UPDATE LIVE LOCATION
+// RIDER: UPDATE LIVE LOCATION
 if (
   url.pathname === "/api/rider/location" &&
   request.method === "POST"
@@ -2965,19 +3560,92 @@ if (
     }
 
 
-    // Deprecated legacy pickup route. All riders must use the hashed,
-    // rate-limited /api/rider/verify-pickup endpoint.
-    const riderPickupMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
+    // Original Rider app pickup verification route. The 4-digit code is deterministic from order ID,
+    // matching the app's SecurityUtils.getStorePickupCode; only its SHA-256 hash is stored in D1.
+    const riderPickupMatch=url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
     if(riderPickupMatch && request.method==="POST"){
-      return response({
-        success:false,
-        message:"This pickup verification endpoint is retired. Update the Rider app."
-      },410);
+      const a=await getAuthUser(request,env); if(a.error)return a.error;
+      const role=checkRole(a.user,["rider"]); if(role)return role;
+      const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
+      const id=decodeURIComponent(riderPickupMatch[1]),b=await request.json().catch(()=>({}));
+      const codeValue=String(b.pickupCode||"").trim();
+      if(!/^\d{4}$/.test(codeValue))return response({success:false,message:"4-digit store pickup code required"},400);
+      let h=0;for(const ch of id)h=(Math.imul(h,31)+ch.charCodeAt(0))|0;
+      const expected=String((h===-2147483648?0:Math.abs(h))%9000+1000);
+      if(codeValue!==expected)return response({success:false,message:"Incorrect pickup code"},403);
+      const order=await env.DB.prepare("SELECT id,status,rider_id FROM orders WHERE id=? AND rider_id=?").bind(id,a.user.id).first();
+      if(!order)return response({success:false,message:"Order is not assigned to this rider"},403);
+      if(order.status!=="ready_for_pickup")return response({success:false,message:"Order is not ready for pickup"},409);
+      const now=new Date(Number(b.timestamp)||Date.now()).toISOString(),expiry=new Date(Number(b.deliveryOtpExpiresAt)||Date.now()+86400000).toISOString();
+      const upd=await env.DB.prepare("UPDATE orders SET status='picked_up',pickup_code_hash=NULL,pickup_verified_at=?,cancellation_locked=1,delivery_otp_expires_at=?,updated_at=? WHERE id=? AND rider_id=? AND status='ready_for_pickup'").bind(now,expiry,now,id,a.user.id).run();
+      if(upd.meta.changes!==1)return response({success:false,message:"Order changed; refresh and retry"},409);
+      await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,"ready_for_pickup","picked_up","4-digit pickup code verified by Rider app",now).run();
+      return response({success:true,message:"Pickup verified and order locked",orderId:id,status:"picked_up"});
     }
 
 
 
-    // ADMIN MUTATIONS: authenticated and D1-backed.
+
+    // ADMIN: STORE PARTNER APPLICATION REVIEW
+if (url.pathname === "/api/admin/store-applications" && request.method === "GET") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+  const result = await env.DB.prepare(`
+    SELECT id, name, email, phone, cuisine, address, upi_id, latitude, longitude, status, created_at, reviewed_by, reviewed_at
+    FROM store_applications ORDER BY created_at DESC LIMIT 200
+  `).all();
+  return response({ success: true, applications: result.results || [] });
+}
+if (url.pathname === "/api/admin/store-applications/review" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
+  try {
+    const body = await request.json();
+    const applicationId = String(body.application_id || "").trim();
+    const decision = String(body.decision || "").trim().toUpperCase();
+    if (!applicationId || !["APPROVE", "REJECT"].includes(decision)) {
+      return response({ success: false, message: "Application ID and APPROVE/REJECT decision required" }, 400);
+    }
+    const application = await env.DB.prepare("SELECT * FROM store_applications WHERE id = ? LIMIT 1").bind(applicationId).first();
+    if (!application) return response({ success: false, message: "Store application not found" }, 404);
+    if (String(application.status).toUpperCase() !== "PENDING") return response({ success: false, message: "Store application already reviewed" }, 409);
+    const now = new Date().toISOString();
+    if (decision === "REJECT") {
+      const result = await env.DB.prepare("UPDATE store_applications SET status='REJECTED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId).run();
+      if (result.meta.changes !== 1) return response({ success: false, message: "Application changed; refresh and retry" }, 409);
+      return response({ success: true, status: "REJECTED" });
+    }
+    const existing = await env.DB.prepare("SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1").bind(application.email).first();
+    if (existing) return response({ success: false, message: "A user account already exists for this email; resolve the duplicate before approval" }, 409);
+    const userId = crypto.randomUUID();
+    const storeId = crypto.randomUUID();
+    const update = env.DB.prepare("UPDATE store_applications SET status='APPROVED', reviewed_by=?, reviewed_at=? WHERE id=? AND status='PENDING'").bind(authResult.user.id, now, applicationId);
+    const createUser = env.DB.prepare(`
+      INSERT INTO users (id,email,password_hash,name,phone,role,status)
+      SELECT ?,email,password_hash,name,phone,'store','active'
+      FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
+    `).bind(userId, applicationId, authResult.user.id);
+    const createStore = env.DB.prepare(`
+      INSERT INTO stores (id,owner_id,name,address,latitude,longitude,phone,cuisine,upi_id,status,approved,is_open,suspended)
+      SELECT ?,?,name,address,latitude,longitude,phone,cuisine,upi_id,'pending',0,0,0
+      FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
+    `).bind(storeId, userId, applicationId, authResult.user.id);
+    const audit = env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "STORE_APPLICATION_APPROVED", "store_application", applicationId, JSON.stringify({ userId, storeId }), now);
+    const out = await env.DB.batch([update, createUser, createStore, audit]);
+    if (out[0]?.meta?.changes !== 1 || out[1]?.meta?.changes !== 1 || out[2]?.meta?.changes !== 1) {
+      return response({ success: false, message: "Application could not be approved atomically" }, 409);
+    }
+    return response({ success: true, status: "APPROVED", userId, storeId, storeStatus: "pending", message: "Store account created; Store profile remains pending separate Admin approval." });
+  } catch {
+    return response({ success: false, message: "Could not review Store application" }, 500);
+  }
+}
+
+// ADMIN MUTATIONS: authenticated and D1-backed.
     if (url.pathname === "/api/admin/actions" && request.method === "POST") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
@@ -2998,25 +3666,44 @@ if (
           if(String(r.status).toUpperCase()!=="PENDING") return response({success:false,message:"Wallet request already reviewed"},409);
           const amount=Number(r.amount_paise); if(!Number.isSafeInteger(amount)||amount<=0) return response({success:false,message:"Invalid wallet amount"},400);
           const status=approve?"APPROVED":"REJECTED",type=String(r.type).toUpperCase();
-          if(!["DEPOSIT","WITHDRAWAL"].includes(type)) return response({success:false,message:"Unsupported wallet request type"},400);
-          const updateRequestSql = type==="WITHDRAWAL" && approve
-            ? "UPDATE wallet_requests SET status=?,admin_note=?,reviewed_by=?,updated_at=? WHERE id=? AND UPPER(status)='PENDING' AND EXISTS(SELECT 1 FROM wallet_accounts WHERE customer_id=? AND balance_paise>=?)"
-            : "UPDATE wallet_requests SET status=?,admin_note=?,reviewed_by=?,updated_at=? WHERE id=? AND UPPER(status)='PENDING'";
-          const updateRequest = type==="WITHDRAWAL" && approve
-            ? env.DB.prepare(updateRequestSql).bind(status,operationId,actor.email||actor.id,now,rid,r.customer_id,amount)
-            : env.DB.prepare(updateRequestSql).bind(status,operationId,actor.email||actor.id,now,rid);
-          const stmts=[updateRequest];
-          if(type==="DEPOSIT" && approve){
-            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(r.customer_id,amount,now,rid,operationId));
-            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?)").bind(crypto.randomUUID(),r.customer_id,amount,"Wallet deposit approved (UTR: "+String(r.utr||"")+")","WALLET_REQUEST",rid,actor.id,now,rid,operationId));
-          } else if(type==="WITHDRAWAL" && approve){
-            stmts.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=? AND changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?)").bind(amount,now,r.customer_id,amount,rid,operationId));
-            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,?,?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status='APPROVED' AND admin_note=?)").bind(crypto.randomUUID(),r.customer_id,amount,"Wallet withdrawal approved","WALLET_REQUEST",rid,actor.id,now,rid,operationId));
+          const stmts=[
+            env.DB.prepare("UPDATE wallet_requests SET status=?,admin_note=?,reviewed_by=?,updated_at=? WHERE id=? AND UPPER(status)='PENDING'").bind(status,operationId,actor.email||actor.id,now,rid)
+          ];
+          if((type==="DEPOSIT"&&approve)||(type==="WITHDRAWAL"&&!approve)){
+            const ledgerType="CREDIT";
+            const ledgerNote=type==="DEPOSIT"?"Wallet deposit approved (UTR: "+String(r.utr||"")+")":"Withdrawal rejected - refunded to wallet";
+            stmts.push(env.DB.prepare("INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE changes()=1 AND EXISTS(SELECT 1 FROM wallet_requests WHERE id=? AND status=? AND admin_note=?)").bind(crypto.randomUUID(),r.customer_id,ledgerType,amount,ledgerNote,"WALLET_REQUEST",rid,actor.id,now,rid,status,operationId));
+            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(r.customer_id,amount,now));
           }
           stmts.push(audit("WALLET_REQUEST_"+status,"wallet_request",rid,{amount_paise:amount,type}));
           const out=await env.DB.batch(stmts);
-          if(out[0]?.meta?.changes!==1) return response({success:false,message:type==="WITHDRAWAL"&&approve?"Insufficient wallet balance or request already reviewed":"Wallet request changed; refresh and retry"},409);
+          if(out[0]?.meta?.changes!==1) return response({success:false,message:"Wallet request changed; refresh and retry"},409);
           return response({success:true,status});
+        }
+        if (b.action === "customer-refund-review") {
+          const refundId=id(b.refundId), approve=b.approve===true, adminNote=note(b.adminNote);
+          if(!refundId) return response({success:false,message:"Refund request ID required"},400);
+          const path="refund_requests/"+refundId;
+          const row=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(path).first();
+          if(!row) return response({success:false,message:"Customer refund request not found"},404);
+          const refund=JSON.parse(row.value_json);
+          if(String(refund.status||"").toUpperCase()!=="REQUESTED") return response({success:false,message:"Refund request has already been reviewed"},409);
+          const amount=Number(refund.amountPaise||0), customerId=id(refund.customerId), orderId=id(refund.orderId);
+          if(approve && (!customerId || !Number.isSafeInteger(amount) || amount<=0)) return response({success:false,message:"Refund amount or customer is invalid"},400);
+          refund.status=approve?"APPROVED":"REJECTED";
+          refund.adminNote=adminNote;
+          refund.reviewedAt=now;
+          refund.reviewedBy=actor.email||actor.id;
+          const update=env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=? AND json_extract(value_json,'$.status')='REQUESTED'").bind(JSON.stringify(refund),actor.id,now,path);
+          const stmts=[update];
+          if(approve) {
+            stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(crypto.randomUUID(),customerId,amount,refundId,actor.id,now));
+            stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
+          }
+          stmts.push(audit("CUSTOMER_REFUND_"+refund.status,"customer_refund",refundId,{customerId,orderId,amount_paise:amount,approve}));
+          const out=await env.DB.batch(stmts);
+          if(out[0]?.meta?.changes!==1) return response({success:false,message:"Refund request changed; refresh and retry"},409);
+          return response({success:true,status:refund.status,credited:approve,amountPaise:approve?amount:0});
         }
         if (b.action === "wallet-adjust") {
           const uid=id(b.customerId),amount=Math.round(Number(b.amount)*100),kind=String(b.kind||"").toUpperCase();
@@ -3173,6 +3860,30 @@ if (
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
           if(!fid) return response({success:false,message:"Feedback ID required"},400);
+          const path="feedbacks/"+fid;
+          const doc=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(path).first();
+          if(doc) {
+            const feedback=JSON.parse(doc.value_json);
+            feedback.adminReply=reply;
+            feedback.status="RESOLVED";
+            feedback.resolvedAt=Date.now();
+            feedback.resolvedBy=actor.email||actor.id;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(feedback),actor.id,now,path).run();
+            await audit("CUSTOMER_FEEDBACK_RESOLVED","customer_feedback",fid,{});
+            return response({success:true});
+          }
+          const storePath = "store_feedback/" + fid;
+          const storeDoc = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(storePath).first();
+          if (storeDoc) {
+            const feedback = JSON.parse(storeDoc.value_json);
+            feedback.adminReply = reply;
+            feedback.status = "RESOLVED";
+            feedback.resolvedAt = Date.now();
+            feedback.resolvedBy = actor.email || actor.id;
+            await env.DB.prepare("UPDATE admin_documents SET value_json=?,updated_by=?,updated_at=? WHERE path=?").bind(JSON.stringify(feedback),actor.id,now,storePath).run();
+            await audit("STORE_FEEDBACK_RESOLVED","store_feedback",fid,{});
+            return response({success:true});
+          }
           const res=await env.DB.prepare("UPDATE rider_feedback SET status='resolved',admin_reply=? WHERE id=?").bind(reply,fid).run();
           if(!res.meta.changes) return response({success:false,message:"Feedback not found"},404);
           await audit("FEEDBACK_RESOLVED","rider_feedback",fid,{});
@@ -3225,22 +3936,45 @@ if (
       const roleError = checkRole(authResult.user, ["admin"]);
       if (roleError) return roleError;
       try {
-        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks] = await Promise.all([
+        const [stores, products, customers, settlements, storePayouts, riderPayouts, walletRequests, feedbacks, walletMetaRows, customerFeedbackRows, refundRows, storeFeedbackRows] = await Promise.all([
           env.DB.prepare("SELECT s.id,s.owner_id,s.name,s.address,s.latitude,s.longitude,s.status,s.created_at,s.phone,s.cuisine,s.upi_id,s.hours,s.image_url,s.location_link,s.admin_note,s.approved,s.is_open,s.suspended,u.name AS owner_name,u.email AS owner_email,u.phone AS owner_phone FROM stores s LEFT JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.active,p.category,p.search_keywords,p.available,p.admin_approved,p.approval_status,p.rejection_reason,p.approved_at,p.approved_by,p.rejected_at,p.rejected_by,p.updated_at,p.created_at,s.name AS store_name FROM products p LEFT JOIN stores s ON s.id=p.store_id ORDER BY p.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT u.id,u.name,u.email,u.phone,u.status,u.created_at,u.restriction_reason,u.restriction_note,u.restriction_expires_at,COALESCE(w.balance_paise,0) AS balance_paise FROM users u LEFT JOIN wallet_accounts w ON w.customer_id=u.id WHERE u.role='customer' ORDER BY u.created_at DESC LIMIT 1000").all(),
           env.DB.prepare("SELECT cs.id,cs.rider_id,u.name AS rider_name,u.phone AS rider_phone,cs.amount_paise,cs.payment_reference,cs.rider_note,cs.status,cs.admin_note,cs.created_at,cs.updated_at FROM rider_cod_settlements cs LEFT JOIN users u ON u.id=cs.rider_id ORDER BY cs.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT sp.id,sp.store_id,s.name AS store_name,sp.amount_paise,sp.status,sp.payment_reference,sp.payment_mode,sp.admin_note,sp.created_at,sp.paid_at FROM store_payouts sp LEFT JOIN stores s ON s.id=sp.store_id ORDER BY sp.created_at DESC LIMIT 500").all(),
           env.DB.prepare("SELECT pr.id,pr.rider_id,u.name AS rider_name,u.phone AS rider_phone,pr.amount_paise,pr.upi_id_snapshot,pr.status,pr.rider_note,pr.admin_note,pr.payment_reference,pr.created_at,pr.paid_at FROM rider_payout_requests pr LEFT JOIN users u ON u.id=pr.rider_id ORDER BY pr.created_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.payout_upi_id,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
-          env.DB.prepare("SELECT f.id,f.rider_id AS user_id,'RIDER' AS role,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f UNION ALL SELECT cf.id,cf.customer_id AS user_id,'CUSTOMER' AS role,u.name,u.phone,cf.subject,cf.message,cf.status,cf.admin_reply,cf.created_at FROM customer_feedback cf LEFT JOIN users u ON u.id=cf.customer_id ORDER BY created_at DESC LIMIT 500").all()
+          env.DB.prepare("SELECT wr.id,wr.customer_id,u.name AS customer_name,u.phone AS customer_phone,wr.type,wr.amount_paise,wr.utr,wr.status,wr.admin_note,wr.created_at FROM wallet_requests wr LEFT JOIN users u ON u.id=wr.customer_id ORDER BY wr.created_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT f.id,f.rider_id AS user_id,f.name,f.phone,f.subject,f.message,f.status,f.admin_reply,f.created_at FROM rider_feedback f ORDER BY f.created_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'wallet_request_meta/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'refund_requests/%' ORDER BY updated_at DESC LIMIT 500").all(),
+          env.DB.prepare("SELECT path,value_json,updated_at FROM admin_documents WHERE path LIKE 'store_feedback/%' ORDER BY updated_at DESC LIMIT 500").all()
         ]);
+        const walletMeta = {};
+        for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
+        const customerWalletRequests = (walletRequests.results||[]).map(row => ({...row,screenshot:walletMeta[row.id]?.screenshot||""}));
+        const customerFeedbacks = [];
+        for (const row of customerFeedbackRows.results||[]) {
+          try {
+            const item=JSON.parse(row.value_json);
+            customerFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:String(item.role||"CUSTOMER").toUpperCase(),name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
+          } catch {}
+        }
+        const refundRequests = [];
+        for (const row of refundRows.results||[]) { try { refundRequests.push(JSON.parse(row.value_json)); } catch {} }
+        const storeFeedbacks = [];
+        for (const row of storeFeedbackRows.results||[]) {
+          try {
+            const item = JSON.parse(row.value_json);
+            storeFeedbacks.push({id:item.id||row.path.split("/").pop(),user_id:item.uid,role:"STORE",name:item.name||"",phone:item.phone||"",subject:item.subject||"",message:item.message||"",status:item.status||"OPEN",admin_reply:item.adminReply||"",created_at:item.createdAt||row.updated_at});
+          } catch {}
+        }
         return response({
           success:true,
           stores:stores.results||[], products:products.results||[], customers:customers.results||[],
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
-          riderPayouts:riderPayouts.results||[], walletRequests:walletRequests.results||[],
-          feedbacks:feedbacks.results||[]
+          riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
+          feedbacks:[...(feedbacks.results||[]),...customerFeedbacks,...storeFeedbacks], refundRequests
         });
       } catch (error) {
         return response({success:false,message:"Could not load Admin dashboard data from D1"},500);
@@ -3290,224 +4024,6 @@ if (
         return response({success:true,path});
       } catch (error) {
         return response({success:false,message:"Admin document operation failed"},500);
-      }
-    }
-
-
-    // CUSTOMER: PUBLIC SETTINGS. Only the Admin-approved public projection is exposed.
-    if (url.pathname === "/api/public-settings" && request.method === "GET") {
-      try {
-        const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
-        let settings = {};
-        try { settings = row?.value_json ? JSON.parse(row.value_json) : {}; } catch { settings = {}; }
-        return response({success:true,settings:settings&&typeof settings==="object"&&!Array.isArray(settings)?settings:{}});
-      } catch (error) {
-        return response({success:false,message:"Could not load public settings"},500);
-      }
-    }
-
-    // CUSTOMER: PUBLIC APPROVED CATALOG. Never expose pending or suspended inventory.
-    if (url.pathname === "/api/catalog" && request.method === "GET") {
-      try {
-        const [stores, products] = await Promise.all([
-          env.DB.prepare("SELECT id,name,address,latitude,longitude,phone,cuisine,hours,image_url,location_link,is_open FROM stores WHERE status='active' AND approved=1 AND suspended=0 ORDER BY name LIMIT 200").all(),
-          env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,s.name AS store_name FROM products p INNER JOIN stores s ON s.id=p.store_id WHERE s.status='active' AND s.approved=1 AND s.suspended=0 AND p.active=1 AND p.available=1 AND p.admin_approved=1 AND lower(COALESCE(p.approval_status,''))='approved' AND p.stock>0 ORDER BY p.category,p.name LIMIT 1000").all()
-        ]);
-        return response({success:true,stores:stores.results||[],products:products.results||[]});
-      } catch (error) {
-        return response({success:false,message:"Could not load approved catalog"},500);
-      }
-    }
-
-    // CUSTOMER: READ OWN PROFILE.
-    if (url.pathname === "/api/customer/profile" && request.method === "GET") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      const roleError = checkRole(authResult.user, ["customer"]);
-      if (roleError) return roleError;
-      try {
-        const profile = await env.DB.prepare("SELECT address,location_link,referral_code,referred_by FROM customer_profiles WHERE customer_id=? LIMIT 1").bind(authResult.user.id).first();
-        const location = await env.DB.prepare("SELECT current_latitude,current_longitude FROM users WHERE id=? AND role='customer' LIMIT 1").bind(authResult.user.id).first();
-        return response({success:true,user:{id:authResult.user.id,name:authResult.user.name,email:authResult.user.email,phone:authResult.user.phone,role:authResult.user.role},profile:profile?{...profile,latitude:location?.current_latitude??null,longitude:location?.current_longitude??null}:{address:'',location_link:'',referral_code:'',referred_by:'',latitude:location?.current_latitude??null,longitude:location?.current_longitude??null}});
-      } catch (error) {
-        return response({success:false,message:"Could not load customer profile"},500);
-      }
-    }
-
-    // CUSTOMER: UPDATE OWN PROFILE ONLY.
-    if (url.pathname === "/api/customer/profile" && request.method === "PUT") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      const roleError = checkRole(authResult.user, ["customer"]);
-      if (roleError) return roleError;
-      try {
-        const body = await request.json();
-        const name = String(body.name||"").trim().slice(0,100);
-        const phone = String(body.phone||"").replace(/[^0-9]/g,"").slice(-10);
-        const address = String(body.address||"").trim().slice(0,500);
-        const locationLink = String(body.location_link||"").trim().slice(0,500);
-        const lat = body.latitude == null ? null : Number(body.latitude);
-        const lng = body.longitude == null ? null : Number(body.longitude);
-        if (name.length<2 || !/^[6-9][0-9]{9}$/.test(phone) || address.length<5) {
-          return response({success:false,message:"Valid name, 10-digit Indian phone and delivery address are required"},400);
-        }
-        if ((lat!==null && (!Number.isFinite(lat)||lat < -90||lat>90)) || (lng!==null && (!Number.isFinite(lng)||lng < -180||lng>180))) {
-          return response({success:false,message:"Invalid delivery coordinates"},400);
-        }
-        const conflict=await env.DB.prepare("SELECT id FROM users WHERE phone=? AND id<>? LIMIT 1").bind(phone,authResult.user.id).first();
-        if(conflict) return response({success:false,message:"Mobile number is already in use"},409);
-        const now=new Date().toISOString();
-        const referralCode="GB"+String(authResult.user.id).replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase();
-        await env.DB.batch([
-          env.DB.prepare("UPDATE users SET name=?,phone=?,current_latitude=?,current_longitude=? WHERE id=? AND role='customer'").bind(name,phone,lat,lng,authResult.user.id),
-          env.DB.prepare("INSERT INTO customer_profiles(customer_id,address,location_link,referral_code,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(customer_id) DO UPDATE SET address=excluded.address,location_link=excluded.location_link,referral_code=COALESCE(customer_profiles.referral_code,excluded.referral_code),updated_at=excluded.updated_at").bind(authResult.user.id,address,locationLink,referralCode,now)
-        ]);
-        return response({success:true,message:"Profile updated"});
-      } catch (error) {
-        return response({success:false,message:"Could not update customer profile"},500);
-      }
-    }
-
-    // CUSTOMER: WALLET BALANCE AND LEDGER. All amounts are integer paise.
-    if (url.pathname === "/api/customer/wallet" && request.method === "GET") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      const roleError = checkRole(authResult.user, ["customer"]);
-      if (roleError) return roleError;
-      try {
-        const [account,transactions,requests]=await Promise.all([
-          env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(authResult.user.id).first(),
-          env.DB.prepare("SELECT id,type,amount_paise,note,reference_type,reference_id,created_at FROM wallet_transactions WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all(),
-          env.DB.prepare("SELECT id,type,amount_paise,utr,payout_upi_id,status,admin_note,created_at,updated_at FROM wallet_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 50").bind(authResult.user.id).all()
-        ]);
-        return response({success:true,balance_paise:Number(account?.balance_paise||0),transactions:transactions.results||[],requests:requests.results||[]});
-      } catch (error) {
-        return response({success:false,message:"Could not load wallet"},500);
-      }
-    }
-
-    // CUSTOMER: SUBMIT A WALLET REQUEST. Requests remain pending until Admin review.
-    if (url.pathname === "/api/customer/wallet/requests" && request.method === "POST") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      const roleError = checkRole(authResult.user, ["customer"]);
-      if (roleError) return roleError;
-      try {
-        const body=await request.json();
-        const type=String(body.type||"").toUpperCase();
-        const amount=Number(body.amount_paise);
-        const utr=String(body.utr||"").replace(/\s/g,"").slice(0,40);
-        const payoutUpiId=String(body.payout_upi_id||"").trim().slice(0,100);
-        if(!["DEPOSIT","WITHDRAWAL"].includes(type)||!Number.isSafeInteger(amount)||amount<100||amount>1000000) {
-          return response({success:false,message:"Choose a valid request type and amount between ₹1 and ₹10,000"},400);
-        }
-        if(type==="DEPOSIT" && !/^[A-Za-z0-9]{8,40}$/.test(utr)) return response({success:false,message:"Enter a valid UTR/reference number"},400);
-        if(type==="WITHDRAWAL" && !/^[A-Za-z0-9._-]{2,64}@[A-Za-z0-9.-]{2,64}$/.test(payoutUpiId)) return response({success:false,message:"Enter a valid UPI ID for withdrawal"},400);
-        if(type==="DEPOSIT") {
-          const duplicate=await env.DB.prepare("SELECT id FROM wallet_requests WHERE lower(utr)=lower(?) AND type='DEPOSIT' AND status IN ('PENDING','APPROVED') LIMIT 1").bind(utr).first();
-          if(duplicate) return response({success:false,message:"This UTR has already been submitted"},409);
-        }
-        const id=crypto.randomUUID();
-        let result;
-        if(type==="WITHDRAWAL") {
-          // Reserve against all pending withdrawals in the same SQL statement.
-          // Concurrent requests cannot both spend the same available balance.
-          result=await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) SELECT ?,?,'WITHDRAWAL',?,'',?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP WHERE COALESCE((SELECT balance_paise FROM wallet_accounts WHERE customer_id=?),0)-COALESCE((SELECT SUM(amount_paise) FROM wallet_requests WHERE customer_id=? AND type='WITHDRAWAL' AND status='PENDING'),0)>=?").bind(id,authResult.user.id,amount,payoutUpiId,authResult.user.id,authResult.user.id,amount).run();
-        } else {
-          result=await env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,payout_upi_id,status,created_at,updated_at) VALUES(?,?,'DEPOSIT',?,?,'','PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,authResult.user.id,amount,utr).run();
-        }
-        if(Number(result?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient available wallet balance after pending withdrawals"},409);
-        return response({success:true,requestId:id,status:"PENDING"},201);
-      } catch (error) {
-        if(String(error?.message||"").toLowerCase().includes("unique")) return response({success:false,message:"This UTR has already been submitted"},409);
-        return response({success:false,message:"Could not submit wallet request"},500);
-      }
-    }
-
-    // CUSTOMER: FAVORITES.
-    if (url.pathname === "/api/customer/favorites" && ["GET","POST","DELETE"].includes(request.method)) {
-      const authResult=await getAuthUser(request,env);
-      if(authResult.error) return authResult.error;
-      const roleError=checkRole(authResult.user,["customer"]);
-      if(roleError) return roleError;
-      try {
-        if(request.method==="GET") {
-          const rows=await env.DB.prepare("SELECT f.product_id,f.created_at,p.name,p.price_paise,p.mrp_paise,p.image_key,p.store_id FROM customer_favorites f INNER JOIN products p ON p.id=f.product_id WHERE f.customer_id=? AND p.active=1 ORDER BY f.created_at DESC LIMIT 300").bind(authResult.user.id).all();
-          return response({success:true,favorites:rows.results||[]});
-        }
-        const body=await request.json();
-        const productId=String(body.product_id||"").trim();
-        if(!productId) return response({success:false,message:"Product ID is required"},400);
-        if(request.method==="POST") {
-          const product=await env.DB.prepare("SELECT id FROM products WHERE id=? AND active=1 AND available=1 AND admin_approved=1 AND lower(COALESCE(approval_status,''))='approved' LIMIT 1").bind(productId).first();
-          if(!product) return response({success:false,message:"Approved product not found"},404);
-          await env.DB.prepare("INSERT OR IGNORE INTO customer_favorites(customer_id,product_id) VALUES(?,?)").bind(authResult.user.id,productId).run();
-          return response({success:true});
-        }
-        await env.DB.prepare("DELETE FROM customer_favorites WHERE customer_id=? AND product_id=?").bind(authResult.user.id,productId).run();
-        return response({success:true});
-      } catch (error) {
-        return response({success:false,message:"Could not update favorites"},500);
-      }
-    }
-
-    // CUSTOMER: REQUEST A REFUND REVIEW. No client-side wallet credit is allowed.
-    if (url.pathname === "/api/customer/refunds" && ["GET","POST"].includes(request.method)) {
-      const authResult=await getAuthUser(request,env);
-      if(authResult.error) return authResult.error;
-      const roleError=checkRole(authResult.user,["customer"]);
-      if(roleError) return roleError;
-      try {
-        if(request.method==="GET") {
-          const rows=await env.DB.prepare("SELECT id,order_id,amount_paise,reason,status,admin_note,created_at,updated_at FROM refund_requests WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all();
-          return response({success:true,refunds:rows.results||[]});
-        }
-        const body=await request.json();
-        const orderId=String(body.order_id||"").trim();
-        const reason=String(body.reason||"").trim().slice(0,1000);
-        if(!orderId||reason.length<5) return response({success:false,message:"Order ID and a reason are required"},400);
-        const order=await env.DB.prepare("SELECT id,total_paise,status,payment_status FROM orders WHERE id=? AND customer_id=? LIMIT 1").bind(orderId,authResult.user.id).first();
-        if(!order) return response({success:false,message:"Order not found"},404);
-        if(!["cancelled","delivered"].includes(String(order.status).toLowerCase())) return response({success:false,message:"Refund review can be requested only for cancelled or delivered orders"},409);
-        if(String(order.payment_status).toLowerCase()==="refunded") return response({success:false,message:"This order has already been refunded"},409);
-        const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO refund_requests(id,order_id,customer_id,amount_paise,reason,status,created_at,updated_at) VALUES(?,?,?,?,?,'PENDING',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)").bind(id,orderId,authResult.user.id,Number(order.total_paise||0),reason).run();
-        return response({success:true,refundId:id,status:"PENDING"},201);
-      } catch (error) {
-        return response({success:false,message:"Could not submit refund request"},500);
-      }
-    }
-
-    // CUSTOMER: READ OWN FEEDBACK.
-    if (url.pathname === "/api/customer/feedback" && request.method === "GET") {
-      const authResult=await getAuthUser(request,env);
-      if(authResult.error) return authResult.error;
-      const roleError=checkRole(authResult.user,["customer"]);
-      if(roleError) return roleError;
-      try {
-        const rows=await env.DB.prepare("SELECT id,subject,message,status,admin_reply,created_at,updated_at FROM customer_feedback WHERE customer_id=? ORDER BY created_at DESC LIMIT 100").bind(authResult.user.id).all();
-        return response({success:true,feedback:rows.results||[]});
-      } catch (error) {
-        return response({success:false,message:"Could not load feedback"},500);
-      }
-    }
-
-    // CUSTOMER: FEEDBACK.
-    if (url.pathname === "/api/customer/feedback" && request.method === "POST") {
-      const authResult=await getAuthUser(request,env);
-      if(authResult.error) return authResult.error;
-      const roleError=checkRole(authResult.user,["customer"]);
-      if(roleError) return roleError;
-      try {
-        const body=await request.json();
-        const subject=String(body.subject||"").trim().slice(0,120);
-        const message=String(body.message||"").trim().slice(0,2000);
-        if(subject.length<3||message.length<5) return response({success:false,message:"Subject and feedback message are required"},400);
-        const id=crypto.randomUUID();
-        await env.DB.prepare("INSERT INTO customer_feedback(id,customer_id,subject,message,status,created_at) VALUES(?,?,?,?,'OPEN',CURRENT_TIMESTAMP)").bind(id,authResult.user.id,subject,message).run();
-        return response({success:true,feedbackId:id},201);
-      } catch (error) {
-        return response({success:false,message:"Could not submit feedback"},500);
       }
     }
 
