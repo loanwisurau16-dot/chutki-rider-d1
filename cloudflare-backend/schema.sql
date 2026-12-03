@@ -1,7 +1,6 @@
--- Production D1 schema snapshot for chutki-production.
--- Read-only snapshot captured from the existing production database on 2026-12-02.
--- Additive/idempotent form only: no DROP, ALTER, or data-copy statements.
--- This is a schema reference for fresh environments; do not apply to the populated production database.
+-- Exact read-only schema snapshot from chutki-production D1 (2026-12-03).
+-- This file is for reference/fresh-environment setup only. Never apply to the populated production DB.
+-- All tables and indexes use IF NOT EXISTS; no DROP, ALTER, or data-copy statements.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS admin_audit_logs (
@@ -25,6 +24,13 @@ CREATE TABLE IF NOT EXISTS admin_documents (
 
 CREATE TABLE IF NOT EXISTS app_settings (   key TEXT PRIMARY KEY,   value TEXT NOT NULL,   updated_at TEXT DEFAULT CURRENT_TIMESTAMP );
 
+CREATE TABLE IF NOT EXISTS customer_account_deletion_requests (
+   customer_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+   requested_at TEXT NOT NULL,
+   scheduled_for TEXT NOT NULL,
+   cancelled_at TEXT
+ );
+
 CREATE TABLE IF NOT EXISTS customer_auth_tokens (id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,purpose TEXT NOT NULL CHECK(purpose IN ('VERIFY_EMAIL','RESET_PASSWORD')),token_hash TEXT NOT NULL UNIQUE,expires_at TEXT NOT NULL,used_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 
 CREATE TABLE IF NOT EXISTS customer_checkout_requests (id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,idempotency_key TEXT NOT NULL,payment_method TEXT NOT NULL CHECK(payment_method IN ('cod','upi','wallet')),transaction_id TEXT NOT NULL DEFAULT '',total_paise INTEGER NOT NULL CHECK(total_paise>0),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, cashback_paise INTEGER NOT NULL DEFAULT 0,UNIQUE(customer_id,idempotency_key));
@@ -33,7 +39,23 @@ CREATE TABLE IF NOT EXISTS customer_favorites (customer_id TEXT NOT NULL REFEREN
 
 CREATE TABLE IF NOT EXISTS customer_feedback (id TEXT PRIMARY KEY,customer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,subject TEXT NOT NULL,message TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'OPEN' CHECK(status IN ('OPEN','IN_PROGRESS','RESOLVED','CLOSED')),admin_reply TEXT NOT NULL DEFAULT '',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 
+CREATE TABLE IF NOT EXISTS customer_memberships (
+   customer_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+   plan_code TEXT NOT NULL,
+   starts_at TEXT NOT NULL,
+   expires_at TEXT NOT NULL,
+   status TEXT NOT NULL DEFAULT 'ACTIVE',
+   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+ );
+
 CREATE TABLE IF NOT EXISTS customer_profiles (customer_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,address TEXT NOT NULL DEFAULT '',location_link TEXT NOT NULL DEFAULT '',referral_code TEXT,referred_by TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+
+CREATE TABLE IF NOT EXISTS customer_store_favorites (
+   customer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+   store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+   PRIMARY KEY(customer_id,store_id)
+ );
 
 CREATE TABLE IF NOT EXISTS delivery_earnings (   id TEXT PRIMARY KEY,   rider_id TEXT NOT NULL REFERENCES users(id),   order_id TEXT NOT NULL REFERENCES orders(id),   amount_paise INTEGER NOT NULL,   status TEXT DEFAULT 'pending',   created_at TEXT DEFAULT CURRENT_TIMESTAMP );
 
@@ -82,6 +104,8 @@ CREATE TABLE IF NOT EXISTS service_areas (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS store_applications (id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE, phone TEXT NOT NULL, cuisine TEXT NOT NULL DEFAULT '', address TEXT NOT NULL, upi_id TEXT NOT NULL DEFAULT '', latitude REAL NOT NULL, longitude REAL NOT NULL, password_hash TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','APPROVED','REJECTED')), reviewed_by TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, reviewed_at TEXT);
 
 CREATE TABLE IF NOT EXISTS store_payouts (
   id TEXT PRIMARY KEY,
@@ -140,6 +164,8 @@ CREATE INDEX IF NOT EXISTS idx_customer_auth_tokens_expiry ON customer_auth_toke
 
 CREATE INDEX IF NOT EXISTS idx_customer_auth_tokens_user_purpose ON customer_auth_tokens(user_id,purpose,created_at);
 
+CREATE INDEX IF NOT EXISTS idx_customer_deletion_due ON customer_account_deletion_requests(scheduled_for,cancelled_at);
+
 CREATE INDEX IF NOT EXISTS idx_customer_favorites_product ON customer_favorites(product_id);
 
 CREATE INDEX IF NOT EXISTS idx_customer_feedback_customer ON customer_feedback(customer_id,created_at);
@@ -147,6 +173,8 @@ CREATE INDEX IF NOT EXISTS idx_customer_feedback_customer ON customer_feedback(c
 CREATE INDEX IF NOT EXISTS idx_customer_feedback_status ON customer_feedback(status,created_at);
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_profiles_referral ON customer_profiles(referral_code) WHERE referral_code IS NOT NULL AND referral_code <> '';
+
+CREATE INDEX IF NOT EXISTS idx_customer_store_favorites_customer ON customer_store_favorites(customer_id,created_at);
 
 CREATE INDEX IF NOT EXISTS idx_order_events_order ON order_events(order_id, created_at);
 
@@ -183,6 +211,10 @@ CREATE INDEX IF NOT EXISTS idx_rider_ratings_rider_created ON rider_ratings(ride
 CREATE INDEX IF NOT EXISTS idx_rider_sos_events_rider_created ON rider_sos_events(rider_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_rider_status_events_rider_created ON rider_status_events(rider_id, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_store_applications_pending_email ON store_applications(email) WHERE status='PENDING';
+
+CREATE INDEX IF NOT EXISTS idx_store_applications_status_created ON store_applications(status,created_at);
 
 CREATE INDEX IF NOT EXISTS idx_store_payouts_status ON store_payouts(status, created_at);
 
