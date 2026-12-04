@@ -1017,29 +1017,108 @@ export default {
         }
 
         if (action === "tip_order") {
-          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRiderTip'").first();
-          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Rider tips are disabled by Admin"},403); } catch {}
-          const orderId=String(body.orderId||""), amount=Math.round(Number(body.amount||0)*100), payVia=String(body.payVia||"WALLET");
-          if(!["WALLET","DOORSTEP"].includes(payVia)) return response({success:false,message:"Invalid tip payment mode"},400);
-          if(!Number.isInteger(amount)||amount<500||amount>50000) return response({success:false,message:"Invalid tip amount"},400);
-          const order=await env.DB.prepare("SELECT id,total_paise FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
-          if(!order) return response({success:false,message:"Order not found"},404);
-          if(payVia==="WALLET") {
-            const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,uid,amount).run();
-            if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
-            await env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Rider tip','TIP',?,?,?)").bind(id,uid,amount,orderId,uid,now).run();
-          }
-          await env.DB.prepare("UPDATE orders SET total_paise=total_paise+?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND customer_id=?").bind(amount,orderId,uid).run();
-          const old=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_tips/"+orderId).first();
-          const tip=Number(old?.value_json?JSON.parse(old.value_json).amountPaise:0)+amount;
-          const metaRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("order_meta/"+orderId).first();
-          const meta=metaRow?.value_json?JSON.parse(metaRow.value_json):{};
-          meta.riderTipPaise=tip;
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_tips/"+orderId,JSON.stringify({amountPaise:tip}),uid,now,now),
-            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("order_meta/"+orderId,JSON.stringify(meta),uid,now,now)
+          const [enabledRow, publicSettings]=await Promise.all([
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRiderTip'").first(),
+            getPublicSettings()
           ]);
-          return response({success:true});
+          const allowTip=publicSettings.allowRiderTip ?? (enabledRow ? parseSetting(enabledRow.value) : true);
+          if(allowTip===false) return response({success:false,message:"Rider tips are disabled by Admin"},403);
+          const orderId=String(body.orderId||"").trim();
+          const amount=Math.round(Number(body.amount||0)*100);
+          const payVia=String(body.payVia||"WALLET").toUpperCase();
+          const idempotencyKey=String(body.idempotencyKey||"").trim();
+          if(!["WALLET","DOORSTEP"].includes(payVia)) return response({success:false,message:"Invalid tip payment mode"},400);
+          if(!Number.isSafeInteger(amount)||amount<500||amount>50000) return response({success:false,message:"Invalid tip amount"},400);
+          if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"A valid tip request key is required"},400);
+
+          const idempotencyPath="customer/"+uid+"/tip_requests/"+idempotencyKey;
+          const prior=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind(idempotencyPath).first();
+          if(prior){
+            let stored;
+            try { stored=JSON.parse(prior.value_json); } catch { return response({success:false,message:"Stored tip request is invalid; contact support"},500); }
+            if(stored.orderId!==orderId||Number(stored.amountPaise)!==amount||stored.payVia!==payVia) {
+              return response({success:false,message:"This tip request key was already used for a different tip"},409);
+            }
+            return response({success:true,duplicate:true,orderId,amountPaise:amount,payVia});
+          }
+
+          const order=await env.DB.prepare("SELECT id,status FROM orders WHERE id=? AND customer_id=? LIMIT 1").bind(orderId,uid).first();
+          if(!order) return response({success:false,message:"Order not found"},404);
+          if(["cancelled","refunded"].includes(String(order.status||"").toLowerCase())) {
+            return response({success:false,message:"A tip cannot be added to a cancelled or refunded order"},409);
+          }
+
+          const walletPaise=payVia==="WALLET"?amount:0;
+          const doorstepPaise=payVia==="DOORSTEP"?amount:0;
+          const requestPayload=JSON.stringify({orderId,amountPaise:amount,payVia,createdAt:Date.now()});
+          const tipUpsert=env.DB.prepare(`
+            INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at)
+            SELECT ?,json_object('amountPaise',?,'walletPaise',?,'doorstepPaise',?),?,?,?
+            WHERE changes()=1
+            ON CONFLICT(path) DO UPDATE SET
+              value_json=json_set(
+                CASE WHEN json_valid(admin_documents.value_json) THEN admin_documents.value_json ELSE '{}' END,
+                '$.amountPaise',COALESCE(CAST(json_extract(admin_documents.value_json,'$.amountPaise') AS INTEGER),0)+CAST(json_extract(excluded.value_json,'$.amountPaise') AS INTEGER),
+                '$.walletPaise',COALESCE(CAST(json_extract(admin_documents.value_json,'$.walletPaise') AS INTEGER),0)+CAST(json_extract(excluded.value_json,'$.walletPaise') AS INTEGER),
+                '$.doorstepPaise',COALESCE(CAST(json_extract(admin_documents.value_json,'$.doorstepPaise') AS INTEGER),0)+CAST(json_extract(excluded.value_json,'$.doorstepPaise') AS INTEGER)
+              ),
+              updated_by=excluded.updated_by,updated_at=excluded.updated_at
+          `).bind("order_tips/"+orderId,amount,walletPaise,doorstepPaise,uid,now,now);
+          const metaUpsert=env.DB.prepare(`
+            INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at)
+            SELECT ?,json_object('riderTipPaise',?,'riderTipWalletPaise',?,'riderTipDoorstepPaise',?),?,?,?
+            WHERE changes()=1
+            ON CONFLICT(path) DO UPDATE SET
+              value_json=json_set(
+                CASE WHEN json_valid(admin_documents.value_json) THEN admin_documents.value_json ELSE '{}' END,
+                '$.riderTipPaise',COALESCE(CAST(json_extract(admin_documents.value_json,'$.riderTipPaise') AS INTEGER),0)+CAST(json_extract(excluded.value_json,'$.riderTipPaise') AS INTEGER),
+                '$.riderTipWalletPaise',COALESCE(CAST(json_extract(admin_documents.value_json,'$.riderTipWalletPaise') AS INTEGER),0)+CAST(json_extract(excluded.value_json,'$.riderTipWalletPaise') AS INTEGER),
+                '$.riderTipDoorstepPaise',COALESCE(CAST(json_extract(admin_documents.value_json,'$.riderTipDoorstepPaise') AS INTEGER),0)+CAST(json_extract(excluded.value_json,'$.riderTipDoorstepPaise') AS INTEGER)
+              ),
+              updated_by=excluded.updated_by,updated_at=excluded.updated_at
+          `).bind("order_meta/"+orderId,amount,walletPaise,doorstepPaise,uid,now,now);
+
+          let batch,insertIndex;
+          if(payVia==="WALLET"){
+            batch=await env.DB.batch([
+              env.DB.prepare(`
+                UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=?
+                WHERE customer_id=? AND balance_paise>=?
+                  AND NOT EXISTS (SELECT 1 FROM admin_documents WHERE path=?)
+                  AND EXISTS (SELECT 1 FROM orders WHERE id=? AND customer_id=? AND lower(status) NOT IN ('cancelled','refunded'))
+              `).bind(amount,now,uid,amount,idempotencyPath,orderId,uid),
+              env.DB.prepare(`
+                INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at)
+                SELECT ?,?,'DEBIT',?,'Rider tip','TIP',?,?,? WHERE changes()=1
+              `).bind(id,uid,amount,orderId,uid,now),
+              env.DB.prepare(`
+                INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at)
+                SELECT ?,?,?,?,? WHERE changes()=1 AND NOT EXISTS (SELECT 1 FROM admin_documents WHERE path=?)
+              `).bind(idempotencyPath,requestPayload,uid,now,now,idempotencyPath),
+              tipUpsert,metaUpsert
+            ]);
+            insertIndex=2;
+          } else {
+            batch=await env.DB.batch([
+              env.DB.prepare(`
+                INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at)
+                SELECT ?,?,?,?,?
+                WHERE EXISTS (SELECT 1 FROM orders WHERE id=? AND customer_id=? AND lower(status) NOT IN ('cancelled','refunded'))
+                  AND NOT EXISTS (SELECT 1 FROM admin_documents WHERE path=?)
+              `).bind(idempotencyPath,requestPayload,uid,now,now,orderId,uid,idempotencyPath),
+              tipUpsert,metaUpsert
+            ]);
+            insertIndex=0;
+          }
+
+          const committed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(idempotencyPath).first();
+          if(!committed) return response({success:false,message:payVia==="WALLET"?"Insufficient wallet balance or order changed; tip was not recorded":"Order changed; tip was not recorded"},409);
+          let finalRequest;
+          try { finalRequest=JSON.parse(committed.value_json); } catch {}
+          if(finalRequest?.orderId!==orderId||Number(finalRequest?.amountPaise)!==amount||finalRequest?.payVia!==payVia) {
+            return response({success:false,message:"This tip request key was already used for a different tip"},409);
+          }
+          return response({success:true,duplicate:Number(batch[insertIndex]?.meta?.changes||0)===0,orderId,amountPaise:amount,payVia});
         }
 
         return response({success:false,message:"Unsupported customer action"},400);
