@@ -211,6 +211,10 @@ CREATE INDEX IF NOT EXISTS idx_rider_cod_settlements_status_created ON rider_cod
 
 CREATE INDEX IF NOT EXISTS idx_rider_payout_allocations_request ON rider_payout_allocations(payout_request_id);
 
+CREATE INDEX IF NOT EXISTS idx_rider_payout_allocation_parts_earning ON rider_payout_allocation_parts(earning_id);
+
+CREATE INDEX IF NOT EXISTS idx_rider_payout_allocation_parts_request ON rider_payout_allocation_parts(payout_request_id);
+
 CREATE INDEX IF NOT EXISTS idx_rider_payout_requests_rider_created ON rider_payout_requests(rider_id, created_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_rider_payout_requests_status_created ON rider_payout_requests(status, created_at DESC);
