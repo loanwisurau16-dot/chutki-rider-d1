@@ -1,4 +1,5 @@
 name: Worker HTTP Smoke Tests
+# Runs against the live Worker after a source deployment; never mutates D1.
 
 on:
   push:
