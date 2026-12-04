@@ -2647,14 +2647,14 @@ const update = await env.DB.prepare(`
     }, 500);
   }
 }
-// RIDER: VERIFY PICKUP CODE
+// RIDER: VERIFY STORE-ISSUED RANDOM PICKUP CODE.
+// Only the SHA-256 hash is stored. Successful verification permanently locks rider cancellation.
 if (
   url.pathname === "/api/rider/verify-pickup" &&
   request.method === "POST"
 ) {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
-
   const roleError = checkRole(authResult.user, ["rider"]);
   if (roleError) return roleError;
   const accessError = await checkRiderOperationalAccess(authResult.user, env);
@@ -2663,113 +2663,64 @@ if (
   try {
     const body = await request.json();
     const orderId = String(body.order_id || "").trim();
-    const pickupCode = String(body.pickup_code || "").trim();
-
+    const pickupCode = String(body.pickup_code || body.pickupCode || "").trim();
     if (!orderId || !/^\d{4}$/.test(pickupCode)) {
-      return response({
-        success: false,
-        message: "Valid order ID and 6-digit pickup code required"
-      }, 400);
+      return response({ success: false, message: "Valid order ID and 4-digit Store pickup code required" }, 400);
     }
 
-    const order = await env.DB.prepare(`
-      SELECT id, store_id, rider_id, status, pickup_code_hash
-      FROM orders
-      WHERE id = ?
-        AND rider_id = ?
-      LIMIT 1
-    `).bind(orderId, authResult.user.id).first();
-
-    if (!order) {
-      return response({
-        success: false,
-        message: "Order is not assigned to your rider account"
-      }, 403);
-    }
-
+    const order = await env.DB.prepare(
+      "SELECT id, store_id, rider_id, status, pickup_code_hash FROM orders WHERE id = ? AND rider_id = ? LIMIT 1"
+    ).bind(orderId, authResult.user.id).first();
+    if (!order) return response({ success: false, message: "Order is not assigned to your rider account" }, 403);
     if (order.status !== "ready_for_pickup") {
-      return response({
-        success: false,
-        message: "Order not ready for pickup"
-      }, 409);
+      return response({ success: false, message: "Order is not ready for pickup", current_status: order.status }, 409);
     }
+    if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
 
-    if (!order.pickup_code_hash) {
-      return response({
-        success: false,
-        message: "Pickup code unavailable"
-      }, 400);
-    }
-
-    const hashBuffer = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(pickupCode)
-    );
-
+    const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
     const submittedHash = Array.from(new Uint8Array(hashBuffer))
-      .map(b => b.toString(16).padStart(2, "0"))
-      .join("");
-
+      .map(b => b.toString(16).padStart(2, "0")).join("");
     if (submittedHash !== order.pickup_code_hash) {
-      return response({
-        success: false,
-        message: "Incorrect pickup code"
-      }, 403);
+      return response({ success: false, message: "Incorrect Store pickup code" }, 403);
     }
 
     const now = new Date().toISOString();
-
+    const deliveryOtpExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const update = await env.DB.prepare(`
       UPDATE orders
-      SET status = 'picked_up',
-          pickup_code_hash = NULL,
-          updated_at = ?
-      WHERE id = ?
-        AND rider_id = ?
-        AND status = 'ready_for_pickup'
-        AND pickup_code_hash = ?
-    `).bind(
-      now,
-      orderId,
-      authResult.user.id,
-      order.pickup_code_hash
-    ).run();
-
-    if (update.meta.changes !== 1) {
-      return response({
-        success: false,
-        message: "Order already picked up or changed"
-      }, 409);
+      SET status='picked_up',
+          pickup_code_hash=NULL,
+          pickup_verified_at=?,
+          cancellation_locked=1,
+          delivery_otp_expires_at=?,
+          updated_at=?
+      WHERE id=? AND rider_id=? AND status='ready_for_pickup'
+        AND pickup_code_hash=? AND cancellation_locked=0
+    `).bind(now, deliveryOtpExpiry, now, orderId, authResult.user.id, order.pickup_code_hash).run();
+    if (Number(update.meta?.changes || 0) !== 1) {
+      return response({ success: false, message: "Order already picked up or changed; refresh and retry" }, 409);
     }
 
     await env.DB.prepare(`
-      INSERT INTO order_events
-      (id, order_id, actor_id, old_status, new_status, note, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at)
+      VALUES (?,?,?,?,?,?,?)
     `).bind(
-      crypto.randomUUID(),
-      orderId,
-      authResult.user.id,
-      "ready_for_pickup",
-      "picked_up",
-      "Pickup code verified by rider",
-      now
+      crypto.randomUUID(), orderId, authResult.user.id,
+      "ready_for_pickup", "picked_up", "Random Store pickup code verified by Rider", now
     ).run();
 
     return response({
       success: true,
-      message: "Pickup verified successfully",
+      message: "Pickup verified successfully. Rider cancellation is now locked.",
       order_id: orderId,
-      status: "picked_up"
+      status: "picked_up",
+      cancellation_locked: true
     });
-
   } catch (error) {
-    return response({
-      success: false,
-      message: "Could not verify pickup code"
-    }, 500);
+    return response({ success: false, message: "Could not verify Store pickup code" }, 500);
   }
 }
+
 // RIDER: MARK ORDER DELIVERED
 if (
   url.pathname === "/api/rider/complete-delivery" &&
@@ -3443,91 +3394,101 @@ if (
       }
     }
 
-    // ADMIN: UPDATE ORDER STATUS (admin-only)
-    if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
-      const authResult = await getAuthUser(request, env);
-      if (authResult.error) return authResult.error;
-      const roleError = checkRole(authResult.user, ["admin"]);
-      if (roleError) return roleError;
+    // ADMIN: CONTROLLED ORDER STATUS OVERRIDE.
+// Admin may mark Ready, but Rider must still verify the same random Store pickup code.
+// Out-for-delivery is only permitted after the Rider has verified pickup.
+if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["admin"]);
+  if (roleError) return roleError;
 
-      try {
-        const body = await request.json();
-        const orderId = String(body.orderId || "").trim();
-        const requestedStatus = String(body.status || "").trim().toUpperCase();
-        const allowedStatuses = {
-          PREPARING: "preparing",
-          READY_FOR_PICKUP: "ready_for_pickup",
-          OUT_FOR_DELIVERY: "out_for_delivery"
-        };
-        const dbStatus = allowedStatuses[requestedStatus];
-        if (!orderId || !dbStatus) {
-          return response({ success: false, message: "Invalid order ID or status" }, 400);
-        }
+  try {
+    const body = await request.json();
+    const orderId = String(body.orderId || "").trim();
+    const requestedStatus = String(body.status || "").trim().toUpperCase();
+    const allowedStatuses = {
+      PREPARING: "preparing",
+      READY_FOR_PICKUP: "ready_for_pickup",
+      OUT_FOR_DELIVERY: "out_for_delivery"
+    };
+    const dbStatus = allowedStatuses[requestedStatus];
+    if (!orderId || !dbStatus) return response({ success: false, message: "Invalid order ID or status" }, 400);
 
-        const existing = await env.DB.prepare(
-          "SELECT id, status, pickup_code_hash FROM orders WHERE id = ?"
-        ).bind(orderId).first();
-        if (!existing) {
-          return response({ success: false, message: "Order not found" }, 404);
-        }
-        const currentStatus = String(existing.status || "").toLowerCase();
-        if (["delivered", "cancelled", "picked_up"].includes(currentStatus)) {
-          return response({ success: false, message: "This order status cannot be changed from the Admin quick-status action" }, 409);
-        }
+    const existing = await env.DB.prepare(
+      "SELECT id,status,pickup_code_hash,cancellation_locked FROM orders WHERE id=? LIMIT 1"
+    ).bind(orderId).first();
+    if (!existing) return response({ success: false, message: "Order not found" }, 404);
+    const currentStatus = String(existing.status || "").toLowerCase();
 
-        const now = new Date().toISOString();
-        let pickupCode = null;
-        let pickupCodeHash = existing.pickup_code_hash || null;
-
-        // Every explicit Admin READY_FOR_PICKUP action rotates the code.
-        // Only the SHA-256 hash is stored; plaintext is returned once to Admin.
-        if (dbStatus === "ready_for_pickup") {
-          pickupCode = String(
-            crypto.getRandomValues(new Uint32Array(1))[0] % 1000000
-          ).padStart(6, "0");
-          const hashBuffer = await crypto.subtle.digest(
-            "SHA-256",
-            new TextEncoder().encode(pickupCode)
-          );
-          pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
-            .map((b) => b.toString(16).padStart(2, "0"))
-            .join("");
-        }
-
-        await env.DB.prepare(
-          "UPDATE orders SET status = ?, pickup_code_hash = ?, updated_at = ? WHERE id = ?"
-        ).bind(dbStatus, pickupCodeHash, now, orderId).run();
-
-        await env.DB.prepare(`
-          INSERT INTO order_events
-          (id, order_id, actor_id, old_status, new_status, note, created_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).bind(
-          crypto.randomUUID(),
-          orderId,
-          authResult.user.id,
-          currentStatus,
-          dbStatus,
-          dbStatus === "ready_for_pickup"
-            ? "Admin marked order ready for pickup; pickup code generated or rotated"
-            : "Admin updated order status",
-          now
-        ).run();
-
-        return response({
-          success: true,
-          order: { id: orderId, status: dbStatus },
-          ...(pickupCode ? { pickup_code: pickupCode } : {}),
-          message: pickupCode
-            ? "Order ready for pickup; new pickup code generated"
-            : "Order status updated"
-        });
-      } catch (error) {
-        return response({ success: false, message: "Could not update order status" }, 500);
-      }
+    const allowedFrom = {
+      preparing: ["placed", "confirmed"],
+      ready_for_pickup: ["confirmed", "preparing"],
+      out_for_delivery: ["picked_up"]
+    };
+    if (!(allowedFrom[dbStatus] || []).includes(currentStatus)) {
+      return response({
+        success: false,
+        message: dbStatus === "out_for_delivery"
+          ? "Rider must verify the Store pickup code before delivery can start"
+          : "Invalid Admin order status transition",
+        current_status: currentStatus
+      }, 409);
+    }
+    if (dbStatus === "out_for_delivery" && Number(existing.cancellation_locked) !== 1) {
+      return response({ success: false, message: "Pickup verification and cancellation lock are required first" }, 409);
     }
 
-    // ADMIN: LIST ORDERS (read-only)
+    const now = new Date().toISOString();
+    let pickupCode = null;
+    let pickupCodeHash = existing.pickup_code_hash || null;
+    if (dbStatus === "ready_for_pickup") {
+      pickupCode = String(crypto.getRandomValues(new Uint32Array(1))[0] % 9000 + 1000);
+      const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
+      pickupCodeHash = Array.from(new Uint8Array(hashBuffer))
+        .map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    const updated = await env.DB.prepare(`
+      UPDATE orders
+      SET status=?,
+          pickup_code_hash=CASE WHEN ?='ready_for_pickup' THEN ? ELSE pickup_code_hash END,
+          pickup_verified_at=CASE WHEN ?='ready_for_pickup' THEN NULL ELSE pickup_verified_at END,
+          cancellation_locked=CASE WHEN ?='ready_for_pickup' THEN 0 ELSE cancellation_locked END,
+          updated_at=?
+      WHERE id=? AND status=?
+    `).bind(
+      dbStatus, dbStatus, pickupCodeHash, dbStatus, dbStatus, now, orderId, currentStatus
+    ).run();
+    if (Number(updated.meta?.changes || 0) !== 1) {
+      return response({ success: false, message: "Order changed during Admin update; refresh and retry" }, 409);
+    }
+
+    await env.DB.prepare(`
+      INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at)
+      VALUES (?,?,?,?,?,?,?)
+    `).bind(
+      crypto.randomUUID(), orderId, authResult.user.id, currentStatus, dbStatus,
+      dbStatus === "ready_for_pickup"
+        ? "Admin marked order ready; random one-time Store pickup code generated"
+        : "Admin advanced order after verified pickup",
+      now
+    ).run();
+
+    return response({
+      success: true,
+      order: { id: orderId, status: dbStatus },
+      ...(pickupCode ? { pickup_code: pickupCode } : {}),
+      message: pickupCode
+        ? "Order ready for pickup; share this one-time 4-digit code with the Rider"
+        : "Order status updated"
+    });
+  } catch (error) {
+    return response({ success: false, message: "Could not update order status" }, 500);
+  }
+}
+
+// ADMIN: LIST ORDERS (read-only)
     if (url.pathname === "/api/admin/orders" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
       if (authResult.error) return authResult.error;
@@ -3950,33 +3911,69 @@ if (
     }
 
 
-    // Original Rider app pickup verification route. The 4-digit code is deterministic from order ID,
-    // matching the app's SecurityUtils.getStorePickupCode; only its SHA-256 hash is stored in D1.
-    const riderPickupMatch=url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
-    if(riderPickupMatch && request.method==="POST"){
-      const a=await getAuthUser(request,env); if(a.error)return a.error;
-      const role=checkRole(a.user,["rider"]); if(role)return role;
-      const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
-      const id=decodeURIComponent(riderPickupMatch[1]),b=await request.json().catch(()=>({}));
-      const codeValue=String(b.pickupCode||"").trim();
-      if(!/^\d{4}$/.test(codeValue))return response({success:false,message:"4-digit store pickup code required"},400);
-      let h=0;for(const ch of id)h=(Math.imul(h,31)+ch.charCodeAt(0))|0;
-      const expected=String((h===-2147483648?0:Math.abs(h))%9000+1000);
-      if(codeValue!==expected)return response({success:false,message:"Incorrect pickup code"},403);
-      const order=await env.DB.prepare("SELECT id,status,rider_id FROM orders WHERE id=? AND rider_id=?").bind(id,a.user.id).first();
-      if(!order)return response({success:false,message:"Order is not assigned to this rider"},403);
-      if(order.status!=="ready_for_pickup")return response({success:false,message:"Order is not ready for pickup"},409);
-      const now=new Date(Number(b.timestamp)||Date.now()).toISOString(),expiry=new Date(Number(b.deliveryOtpExpiresAt)||Date.now()+86400000).toISOString();
-      const upd=await env.DB.prepare("UPDATE orders SET status='picked_up',pickup_code_hash=NULL,pickup_verified_at=?,cancellation_locked=1,delivery_otp_expires_at=?,updated_at=? WHERE id=? AND rider_id=? AND status='ready_for_pickup'").bind(now,expiry,now,id,a.user.id).run();
-      if(upd.meta.changes!==1)return response({success:false,message:"Order changed; refresh and retry"},409);
-      await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,"ready_for_pickup","picked_up","4-digit pickup code verified by Rider app",now).run();
-      return response({success:true,message:"Pickup verified and order locked",orderId:id,status:"picked_up"});
+    // LEGACY RIDER PICKUP ROUTE: same Store-issued random hash as the current endpoint.
+// Never derive a pickup credential from the order ID.
+const riderPickupMatch = url.pathname.match(/^\/api\/orders\/([^/]+)\/pickup-verify$/);
+if (riderPickupMatch && request.method === "POST") {
+  const authResult = await getAuthUser(request, env);
+  if (authResult.error) return authResult.error;
+  const roleError = checkRole(authResult.user, ["rider"]);
+  if (roleError) return roleError;
+  const accessError = await checkRiderOperationalAccess(authResult.user, env);
+  if (accessError) return accessError;
+
+  try {
+    const orderId = decodeURIComponent(riderPickupMatch[1]);
+    const body = await request.json().catch(() => ({}));
+    const pickupCode = String(body.pickup_code || body.pickupCode || "").trim();
+    if (!/^\d{4}$/.test(pickupCode)) {
+      return response({ success: false, message: "4-digit Store pickup code required" }, 400);
+    }
+    const order = await env.DB.prepare(
+      "SELECT id,status,rider_id,pickup_code_hash FROM orders WHERE id=? AND rider_id=? LIMIT 1"
+    ).bind(orderId, authResult.user.id).first();
+    if (!order) return response({ success: false, message: "Order is not assigned to this Rider" }, 403);
+    if (order.status !== "ready_for_pickup") return response({ success: false, message: "Order is not ready for pickup" }, 409);
+    if (!order.pickup_code_hash) return response({ success: false, message: "Store pickup code is unavailable or already used" }, 409);
+
+    const hashBuffer = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pickupCode));
+    const submittedHash = Array.from(new Uint8Array(hashBuffer))
+      .map(b => b.toString(16).padStart(2, "0")).join("");
+    if (submittedHash !== order.pickup_code_hash) {
+      return response({ success: false, message: "Incorrect Store pickup code" }, 403);
     }
 
+    const now = new Date().toISOString();
+    const expiry = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+    const update = await env.DB.prepare(`
+      UPDATE orders
+      SET status='picked_up',pickup_code_hash=NULL,pickup_verified_at=?,
+          cancellation_locked=1,delivery_otp_expires_at=?,updated_at=?
+      WHERE id=? AND rider_id=? AND status='ready_for_pickup'
+        AND pickup_code_hash=? AND cancellation_locked=0
+    `).bind(now, expiry, now, orderId, authResult.user.id, order.pickup_code_hash).run();
+    if (Number(update.meta?.changes || 0) !== 1) {
+      return response({ success: false, message: "Order changed; refresh and retry" }, 409);
+    }
+    await env.DB.prepare(
+      "INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)"
+    ).bind(
+      crypto.randomUUID(), orderId, authResult.user.id,
+      "ready_for_pickup", "picked_up", "Legacy Rider endpoint verified Store-issued random pickup code", now
+    ).run();
+    return response({
+      success: true,
+      message: "Pickup verified successfully. Rider cancellation is now locked.",
+      orderId,
+      status: "picked_up",
+      cancellation_locked: true
+    });
+  } catch (error) {
+    return response({ success: false, message: "Could not verify Store pickup code" }, 500);
+  }
+}
 
-
-
-    // ADMIN: STORE PARTNER APPLICATION REVIEW
+// ADMIN: STORE PARTNER APPLICATION REVIEW
 if (url.pathname === "/api/admin/store-applications" && request.method === "GET") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
