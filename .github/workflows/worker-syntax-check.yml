@@ -1,0 +1,29 @@
+name: Cloudflare Worker Syntax Check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare-backend/src/**'
+      - '.github/workflows/worker-syntax-check.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'cloudflare-backend/src/**'
+      - '.github/workflows/worker-syntax-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  worker-syntax:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Validate Worker module syntax
+        run: node --check --input-type=module < cloudflare-backend/src/index.js
