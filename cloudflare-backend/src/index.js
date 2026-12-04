@@ -2085,6 +2085,36 @@ if (
   if (roleError) return roleError;
 
   try {
+    // INVENTORY-ONLY UPDATE: authenticated, single D1 write; never round-trip product description or price.
+    if (productPath === productPrefix + "/inventory" && request.method === "POST") {
+      const body = await request.json().catch(() => ({}));
+      const productId = String(body.product_id || "").trim();
+      const hasStock = Object.prototype.hasOwnProperty.call(body, "stock");
+      const hasAvailability = Object.prototype.hasOwnProperty.call(body, "available");
+      const stock = Number(body.stock);
+      if (!productId || productId.length > 128 || (!hasStock && !hasAvailability) ||
+          (hasStock && (!Number.isSafeInteger(stock) || stock < 0 || stock > 1000000)) ||
+          (hasAvailability && typeof body.available !== "boolean")) {
+        return response({success:false,message:"Valid product, stock or availability required"},400);
+      }
+      const ownerId = authResult.user.id;
+      let result;
+      if (hasStock && hasAvailability) {
+        result = await env.DB.prepare("UPDATE products SET stock=?,available=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1")
+          .bind(stock,body.available?1:0,new Date().toISOString(),productId,ownerId).run();
+      } else if (hasStock) {
+        result = await env.DB.prepare("UPDATE products SET stock=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1")
+          .bind(stock,new Date().toISOString(),productId,ownerId).run();
+      } else {
+        result = await env.DB.prepare("UPDATE products SET available=?,updated_at=? WHERE id=? AND store_id=(SELECT id FROM stores WHERE owner_id=? AND status='active' LIMIT 1) AND active=1")
+          .bind(body.available?1:0,new Date().toISOString(),productId,ownerId).run();
+      }
+      if (Number(result.meta?.changes || 0) !== 1) {
+        return response({success:false,message:"Product not found in this store"},404);
+      }
+      return response({success:true,productId,stock:hasStock?stock:undefined,available:hasAvailability?body.available:undefined});
+    }
+
     const store = await env.DB.prepare(
       "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' LIMIT 1"
     ).bind(authResult.user.id).first();
@@ -2112,35 +2142,6 @@ if (
         success: true,
         products: result.results
       });
-    }
-
-    // INVENTORY-ONLY UPDATE: never round-trip product description, price or image.
-    if (productPath === productPrefix + "/inventory" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const productId = String(body.product_id || "").trim();
-      const hasStock = Object.prototype.hasOwnProperty.call(body, "stock");
-      const hasAvailability = Object.prototype.hasOwnProperty.call(body, "available");
-      const stock = Number(body.stock);
-      if (!productId || productId.length > 128 || (!hasStock && !hasAvailability) ||
-          (hasStock && (!Number.isSafeInteger(stock) || stock < 0 || stock > 1000000)) ||
-          (hasAvailability && typeof body.available !== "boolean")) {
-        return response({success:false,message:"Valid product, stock or availability required"},400);
-      }
-      let result;
-      if (hasStock && hasAvailability) {
-        result = await env.DB.prepare("UPDATE products SET stock=?,available=?,updated_at=? WHERE id=? AND store_id=? AND active=1")
-          .bind(stock,body.available?1:0,new Date().toISOString(),productId,store.id).run();
-      } else if (hasStock) {
-        result = await env.DB.prepare("UPDATE products SET stock=?,updated_at=? WHERE id=? AND store_id=? AND active=1")
-          .bind(stock,new Date().toISOString(),productId,store.id).run();
-      } else {
-        result = await env.DB.prepare("UPDATE products SET available=?,updated_at=? WHERE id=? AND store_id=? AND active=1")
-          .bind(body.available?1:0,new Date().toISOString(),productId,store.id).run();
-      }
-      if (Number(result.meta?.changes || 0) !== 1) {
-        return response({success:false,message:"Product not found in this store"},404);
-      }
-      return response({success:true,productId,stock:hasStock?stock:undefined,available:hasAvailability?body.available:undefined});
     }
 
     // POST: ADD PRODUCT
