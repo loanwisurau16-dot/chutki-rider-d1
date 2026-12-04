@@ -74,6 +74,32 @@ jobs:
           requireCheck(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)'), 'Legacy completion must verify Customer PIN');
           requireCheck(source.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Rider API alias must forward Customer PIN');
           requireCheck(source.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the Customer PIN');
+          const checkoutStart = source.indexOf('if (action === "checkout")');
+          const checkoutEnd = source.indexOf('if (action === "favorite_item"', checkoutStart);
+          requireCheck(checkoutStart >= 0 && checkoutEnd > checkoutStart, 'Customer checkout action is missing');
+          const checkout = source.slice(checkoutStart, checkoutEnd);
+          for (const token of [
+            'customer_checkout_requests',
+            'idempotency_key',
+            'UPDATE products SET stock=stock-?',
+            'CHECKOUT_GUARD',
+            'WALLET_GUARD',
+            'Paid for grocery order',
+            'Customer checkout'
+          ]) requireCheck(checkout.includes(token), 'Missing checkout/stock/wallet safeguard: '+token);
+          const storeStart = source.indexOf('url.pathname === "/api/store/orders/ready-for-pickup"');
+          const storeEnd = source.indexOf('// RIDER: VERIFY STORE-ISSUED RANDOM PICKUP CODE.', storeStart);
+          requireCheck(storeStart >= 0 && storeEnd > storeStart, 'Store ready-for-pickup route is missing');
+          const storeReady = source.slice(storeStart, storeEnd);
+          requireCheck(storeReady.includes('crypto.getRandomValues') && storeReady.includes('pickup_code_hash'), 'Store must issue and hash a random pickup code');
+          requireCheck(storeReady.includes('order.status')) && storeReady.includes('ready_for_pickup'), 'Store must gate pickup readiness by current order status');
+          const payoutStart = source.indexOf('url.pathname === "/api/rider/payouts"');
+          const payoutEnd = source.indexOf('// PHASE 11: RIDER COD SETTLEMENT HISTORY / SUBMISSION', payoutStart);
+          requireCheck(payoutStart >= 0 && payoutEnd > payoutStart, 'Rider payout route is missing');
+          const payout = source.slice(payoutStart, payoutEnd);
+          requireCheck(payout.includes('rider_payout_allocations') && payout.includes('LOWER(de.status) = \'pending\''), 'Payout must allocate only pending delivery earnings');
+          requireCheck(payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout amount must exactly match available earnings and allocate atomically');
+          console.log('Customer checkout, Store readiness, Rider delivery and payout invariants: PASS');
           console.log('Pickup and delivery PIN security invariants: PASS');
 
           NODE
