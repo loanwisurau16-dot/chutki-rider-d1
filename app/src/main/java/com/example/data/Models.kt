@@ -256,6 +256,17 @@ data class RiderPayoutRecord(
     val createdAt: Long = 0L
 )
 
+/** Lifetime financial totals calculated from D1, not the limited recent-order sync window. */
+data class RiderFinancialSummary(
+    val codCollected: Double = 0.0,
+    val codDeposited: Double = 0.0,
+    val codPendingSettlement: Double = 0.0,
+    val totalEarned: Double = 0.0,
+    val paidPayout: Double = 0.0,
+    val pendingPayout: Double = 0.0,
+    val availablePayout: Double = 0.0
+)
+
 data class RiderRating(
     val id: String = "",
     val customerName: String = "Customer",
