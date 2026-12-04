@@ -47,6 +47,8 @@ jobs:
           requireCheck(primaryStart >= 0 && primaryEnd > primaryStart, 'Primary pickup route is missing');
           requireCheck(primary.includes('submittedHash !== order.pickup_code_hash'), 'Primary route must verify the Store-issued random hash');
           requireCheck(primary.includes('cancellation_locked=1') && primary.includes('pickup_verified_at=?'), 'Primary pickup must timestamp and lock cancellation');
+          requireCheck(primary.includes('pickup_code_attempts/') && primary.includes('PICKUP_CODE_LOCKED') && primary.includes('lockedUntil'), 'Pickup verification must rate-limit wrong code attempts');
+          requireCheck(primary.includes('PICKUP_VERIFY_GUARD') && primary.includes('env.DB.batch(['), 'Pickup status and audit event must commit atomically');
           requireCheck(legacyStart >= 0 && legacyEnd > legacyStart, 'Legacy pickup adapter is missing');
           requireCheck(legacy.includes('submittedHash !== order.pickup_code_hash'), 'Legacy route must use the same random pickup hash');
           requireCheck(!legacy.includes('Math.imul(h,31)') && !legacy.includes('const expected=String((h==='), 'Order-ID-derived predictable pickup code is forbidden');
@@ -95,6 +97,9 @@ jobs:
           const storeReady = source.slice(storeStart, storeEnd);
           requireCheck(storeReady.includes('crypto.getRandomValues') && storeReady.includes('pickup_code_hash'), 'Store must issue and hash a random pickup code');
           requireCheck(storeReady.includes('order.status') && storeReady.includes('ready_for_pickup'), 'Store must gate pickup readiness by current order status');
+          requireCheck(storeReady.includes('isReissue') && storeReady.includes('pickup_verified_at == null') && storeReady.includes('cancellation_locked'), 'Only unverified ready orders may reissue pickup codes');
+          requireCheck(storeReady.includes('PICKUP_GUARD') && storeReady.includes('env.DB.batch(statements)') && storeReady.includes('previous code invalidated'), 'Pickup-code reissue and audit must commit atomically');
+          requireCheck(storeReady.includes('DELETE FROM admin_documents'), 'Reissuing a code must clear that rider/order attempt lockout');
           const payoutStart = source.indexOf('url.pathname === "/api/rider/payouts"');
           const payoutEnd = source.indexOf('// PHASE 11: RIDER COD SETTLEMENT HISTORY / SUBMISSION', payoutStart);
           requireCheck(payoutStart >= 0 && payoutEnd > payoutStart, 'Rider payout route is missing');
