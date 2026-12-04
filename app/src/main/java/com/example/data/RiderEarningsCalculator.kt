@@ -9,6 +9,15 @@ object RiderEarningsCalculator {
 
     fun round2(value: Double): Double = round(value * 100.0) / 100.0
 
+    /** Pending and Admin-approved payout requests both reserve earnings until paid or rejected. */
+    fun calculateAvailablePayoutBalance(totalEarned: Double, payouts: List<RiderPayoutRecord>): Double {
+        val safeEarned = totalEarned.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val reserved = payouts
+            .filter { it.status.equals("PENDING", true) || it.status.equals("APPROVED", true) || it.status.equals("PAID", true) }
+            .sumOf { it.amount.takeIf { amount -> amount.isFinite() }?.coerceAtLeast(0.0) ?: 0.0 }
+        return round2((safeEarned - reserved).coerceAtLeast(0.0))
+    }
+
     fun resolveOrderDistanceKm(
         order: OrderRecord,
         store: StoreInfo?,
