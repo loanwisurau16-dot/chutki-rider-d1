@@ -62,6 +62,7 @@ fun EarningsScreen(
     pendingPayoutAmount: Double = 0.0,
     totalRiderEarned: Double,
     totalRiderPaidPayout: Double,
+    unreconciledDeliveredOrders: Int = 0,
     payouts: List<RiderPayoutRecord>,
     onOpenWithdrawModal: () -> Unit,
     onOpenProfile: () -> Unit = {}
@@ -216,6 +217,35 @@ fun EarningsScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        if (unreconciledDeliveredOrders > 0) {
+            item {
+                Surface(
+                    color = AmberWarning.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("unreconciled_earnings_warning")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = "ADMIN RECONCILIATION REQUIRED",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberWarning,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        val orderLabel = if (unreconciledDeliveredOrders == 1) "delivered order is" else "delivered orders are"
+                        Text(
+                            text = "$unreconciledDeliveredOrders $orderLabel missing a verified earnings ledger entry. These orders are not included in your withdrawal balance. Contact Admin to reconcile them; no earning amount has been added automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextPrimary
+                        )
                     }
                 }
             }
