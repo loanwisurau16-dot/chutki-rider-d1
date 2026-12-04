@@ -1,5 +1,5 @@
 name: Worker HTTP Smoke Tests
-# Post-deploy validation trigger: Chutki API Worker version 113.
+# Post-deploy validation recheck: Chutki API Worker version 113 (order-scoped pickup lockout).
 # Runs against the live Worker after a source deployment; never mutates D1.
 
 on:
