@@ -57,6 +57,38 @@ jobs:
           console.log('Pickup and post-pickup cancellation policy: PASS');
           NODE
 
+      - name: Verify customer delivery PIN is enforced end-to-end
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const worker = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const repo = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          const vm = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          const start = worker.indexOf('if(url.pathname==="/api/rider/complete-orders"');
+          const end = worker.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', start);
+          if (start < 0 || end < 0) throw new Error('Canonical Rider completion route missing');
+          const route = worker.slice(start, end);
+          const assert = (condition, message) => { if (!condition) throw new Error(message); };
+          assert(route.includes('delivery_pin') && route.includes('4-digit delivery PIN is required'), 'Completion must require a 4-digit Customer PIN');
+          assert(route.includes('crypto.subtle.digest("SHA-256"') && route.includes('pinHash!==String(o.delivery_otp_hash)'), 'Completion must verify the server-stored SHA-256 PIN hash');
+          assert(route.includes('delivery_otp_expires_at') && route.includes('nowMs>expiresAt'), 'Completion must reject expired PINs');
+          assert(route.includes('env.DB.batch(statements)') && route.includes('DELIVERY_GUARD'), 'Multi-order completion must use an atomic guarded D1 batch');
+          assert(route.includes('delivery_otp_hash=NULL'), 'A successfully used delivery PIN must be invalidated');
+          const singleStart = worker.indexOf('url.pathname === "/api/rider/complete-delivery"');
+          const singleEnd = worker.indexOf('// RIDER: UPDATE BASIC PROFILE DETAILS', singleStart);
+          if (singleStart < 0 || singleEnd < 0) throw new Error('Legacy single-order completion route missing');
+          const single = worker.slice(singleStart, singleEnd);
+          assert(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)'), 'Legacy completion route must also verify the server-stored Customer PIN');
+          assert(worker.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Android API alias must forward the PIN');
+          assert(worker.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the same raw 4-digit PIN that is shown to Customer');
+          assert(repo.includes('.put("deliveryPin", deliveryPin)'), 'Rider Android repository must send the entered PIN');
+          assert(vm.includes('deliveryPin = cleanPin'), 'Rider ViewModel must pass the entered PIN to the repository');
+          assert(!vm.includes('SecurityUtils.sha256Hex("${o.orderId}:$cleanPin")'), 'Client must not compare a different locally-derived PIN hash');
+          console.log('Customer delivery PIN enforcement and Rider Android contract: PASS');
+          NODE
+
       - name: Check rider public earning configuration
         shell: bash
         run: |
