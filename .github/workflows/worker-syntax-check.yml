@@ -58,6 +58,7 @@ jobs:
           requireCheck(admin.includes('% 9000 + 1000'), 'Admin ready code must match the 4-digit Rider input');
           requireCheck(admin.includes('out_for_delivery: ["picked_up"]'), 'Admin cannot bypass Store pickup verification');
           requireCheck(admin.includes('isReadyReissue') && admin.includes('PICKUP_ADMIN_GUARD') && admin.includes('env.DB.batch(statements)'), 'Admin pickup-code reissue must be guarded and atomic');
+          requireCheck(admin.includes('pickup_code_hash IS ?'), 'Admin reissue must use optimistic locking');
           requireCheck(admin.includes('pickup_code_attempts/') && admin.includes('DELETE FROM admin_documents'), 'Admin reissue must clear old Rider code-attempt lockout');
           const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
           const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
@@ -103,6 +104,7 @@ jobs:
           requireCheck(storeReady.includes('order.status') && storeReady.includes('ready_for_pickup'), 'Store must gate pickup readiness by current order status');
           requireCheck(storeReady.includes('isReissue') && storeReady.includes('pickup_verified_at == null') && storeReady.includes('cancellation_locked'), 'Store must only reissue before pickup is verified');
           requireCheck(storeReady.includes('PICKUP_GUARD') && storeReady.includes('env.DB.batch(statements)'), 'Store code issue/reissue and event must be atomic');
+          requireCheck(storeReady.includes('pickup_code_hash IS ?'), 'Store code reissue must use optimistic locking to prevent concurrent codes');
           requireCheck(storeReady.includes('DELETE FROM admin_documents') && storeReady.includes('previous code invalidated'), 'Store reissue must invalidate previous code and clear pickup lockout');
           requireCheck(storeReady.includes('isReissue') && storeReady.includes('pickup_verified_at == null') && storeReady.includes('cancellation_locked'), 'Only unverified ready orders may reissue pickup codes');
           requireCheck(storeReady.includes('PICKUP_GUARD') && storeReady.includes('env.DB.batch(statements)') && storeReady.includes('previous code invalidated'), 'Pickup-code reissue and audit must commit atomically');
