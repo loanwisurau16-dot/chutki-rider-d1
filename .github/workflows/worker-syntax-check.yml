@@ -99,6 +99,12 @@ jobs:
           const payout = source.slice(payoutStart, payoutEnd);
           requireCheck(payout.includes('rider_payout_allocations') && payout.includes('LOWER(de.status) = \'pending\''), 'Payout must allocate only pending delivery earnings');
           requireCheck(payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout amount must exactly match available earnings and allocate atomically');
+          const riderVm = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          const riderRepo = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          requireCheck(riderVm.includes('deliveryPin = cleanPin'), 'Rider ViewModel must forward Customer PIN');
+          requireCheck(!riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$cleanPin")') && !riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$codeOnly")'), 'Rider app must not compare incompatible local PIN hashes');
+          requireCheck(riderVm.includes('A standalone Delivery PIN does not contain an order ID'), 'Standalone Customer QR must defer PIN verification to Worker');
+          requireCheck(riderRepo.includes('.put("deliveryPin", deliveryPin)'), 'Rider repository must send deliveryPin to Worker');
           console.log('Customer checkout, Store readiness, Rider delivery and payout invariants: PASS');
           console.log('Pickup and delivery PIN security invariants: PASS');
 
