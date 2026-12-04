@@ -126,8 +126,9 @@ jobs:
           const payoutEnd = source.indexOf('// PHASE 11: RIDER COD SETTLEMENT HISTORY / SUBMISSION', payoutStart);
           assert(payoutStart >= 0 && payoutEnd > payoutStart, 'Rider payout route missing');
           const payout = source.slice(payoutStart, payoutEnd);
-          assert(payout.includes('rider_payout_allocations') && payout.includes("LOWER(de.status) = 'pending'"), 'Payout must use pending earnings only');
-          assert(payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout amount must match and allocate atomically');
+          assert(payout.includes('rider_payout_allocations') && payout.includes('rider_payout_allocation_parts') && payout.includes("LOWER(de.status)='pending'"), 'Payout must allocate only unallocated pending earnings');
+          assert(payout.includes('remaining_paise') && payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout must support partial earning amounts and allocate atomically');
+          assert(source.includes("r.status='paid'") && source.includes('amount_paise <= ('), 'A delivery earning must not be marked paid until fully paid');
           console.log('Checkout, stock, Store pickup and payout invariants: PASS');
           NODE
 
