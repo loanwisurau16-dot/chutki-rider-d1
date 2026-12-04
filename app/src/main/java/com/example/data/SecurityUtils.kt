@@ -61,7 +61,16 @@ object SecurityUtils {
     fun formatWhatsAppDigits(rawPhone: String?): String {
         val digits = (rawPhone ?: "").filter { it.isDigit() }
         if (digits.isEmpty()) return ""
-        return if (digits.length == 10) "91$digits" else digits
+        val nationalNumber = when {
+            digits.length == 10 -> digits
+            digits.length == 11 && digits.startsWith("0") -> digits.drop(1)
+            digits.length == 12 && digits.startsWith("91") -> digits.drop(2)
+            digits.length == 13 && digits.startsWith("091") -> digits.drop(3)
+            digits.length == 14 && digits.startsWith("0091") -> digits.drop(4)
+            else -> return ""
+        }
+        if (!Regex("^[6-9]\\d{9}$").matches(nationalNumber)) return ""
+        return "91$nationalNumber"
     }
 
     fun sha256Hex(input: String): String {
