@@ -1627,34 +1627,30 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             if (readyOrders.size > 1) {
                 return "Multiple orders are awaiting pickup. Scan a Store QR containing both the order ID and 4-digit pickup code."
             }
-            // Check in-transit / picked-up trips for Delivery PIN match
-            for (trip in state.activeTrips) {
-                val allPickedUp = trip.orders.all { SecurityUtils.isOrderPostPickupLocked(it) }
-                if (allPickedUp) {
-                    val pinMatches = trip.orders.all { o ->
-                        when {
-                            !o.deliveryOtpHash.isNullOrBlank() -> SecurityUtils.sha256Hex("${o.orderId}:$codeOnly") == o.deliveryOtpHash
-                            !o.deliveryOtp.isNullOrBlank() -> codeOnly == o.deliveryOtp
-                            else -> false
-                        }
-                    }
-                    if (pinMatches) {
-                        val totalBill = trip.orders.sumOf { it.totalAmount }
-                        val isPrepaid = trip.paymentMode == "WALLET" ||
-                            (trip.paymentMode == "UPI" && trip.orders.all { it.paymentStatus == "VERIFIED" })
-                        openDeliveryVerifyModal(
-                            tripId = trip.tripId,
-                            totalAmount = totalBill,
-                            isPrepaid = isPrepaid,
-                            openScannerImmediately = false,
-                            initialPin = codeOnly
-                        )
-                        showToast("Customer Delivery QR verified! PIN $codeOnly auto-filled.", ToastType.SUCCESS)
-                        return null
-                    }
-                }
+            // A standalone Delivery PIN does not contain an order ID. Let the Worker verify it.
+            // Auto-select only when exactly one picked-up trip is active; otherwise require an order QR.
+            val deliveryTrips = state.activeTrips.filter { trip ->
+                trip.orders.all { SecurityUtils.isOrderPostPickupLocked(it) }
             }
-            return "Scanned code ($codeOnly) does not match any active Pickup OTP or Delivery PIN."
+            if (deliveryTrips.size == 1) {
+                val trip = deliveryTrips.single()
+                val totalBill = trip.orders.sumOf { it.totalAmount }
+                val isPrepaid = trip.paymentMode == "WALLET" ||
+                    (trip.paymentMode == "UPI" && trip.orders.all { it.paymentStatus == "VERIFIED" })
+                openDeliveryVerifyModal(
+                    tripId = trip.tripId,
+                    totalAmount = totalBill,
+                    isPrepaid = isPrepaid,
+                    openScannerImmediately = false,
+                    initialPin = codeOnly
+                )
+                showToast("Customer Delivery PIN scanned. Worker will verify it.", ToastType.INFO)
+                return null
+            }
+            if (deliveryTrips.size > 1) {
+                return "Multiple picked-up trips are active. Scan the Customer Order QR with its order ID and PIN."
+            }
+            return "No picked-up trip is waiting for Customer delivery PIN verification."
         }
 
         return "Unrecognized QR format. Scan a valid Chutki Order Pickup or Delivery QR code."
