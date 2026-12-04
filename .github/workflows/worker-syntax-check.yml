@@ -92,7 +92,7 @@ jobs:
           requireCheck(storeStart >= 0 && storeEnd > storeStart, 'Store ready-for-pickup route is missing');
           const storeReady = source.slice(storeStart, storeEnd);
           requireCheck(storeReady.includes('crypto.getRandomValues') && storeReady.includes('pickup_code_hash'), 'Store must issue and hash a random pickup code');
-          requireCheck(storeReady.includes('order.status')) && storeReady.includes('ready_for_pickup'), 'Store must gate pickup readiness by current order status');
+          requireCheck(storeReady.includes('order.status') && storeReady.includes('ready_for_pickup'), 'Store must gate pickup readiness by current order status');
           const payoutStart = source.indexOf('url.pathname === "/api/rider/payouts"');
           const payoutEnd = source.indexOf('// PHASE 11: RIDER COD SETTLEMENT HISTORY / SUBMISSION', payoutStart);
           requireCheck(payoutStart >= 0 && payoutEnd > payoutStart, 'Rider payout route is missing');
