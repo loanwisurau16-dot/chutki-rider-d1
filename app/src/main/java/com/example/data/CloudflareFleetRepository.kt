@@ -708,6 +708,7 @@ class CloudflareFleetRepository(context: Context) {
     suspend fun completeDelivery(
         orderIds: List<String>,
         uid: String,
+        deliveryPin: String,
         deliveryProofPhoto: String? = null,
         orderEarnings: Map<String, OrderEarningBreakdown> = emptyMap()
     ) {
@@ -724,6 +725,7 @@ class CloudflareFleetRepository(context: Context) {
         val payload = JSONObject()
             .put("orderIds", JSONArray(orderIds))
             .put("riderUid", uid)
+            .put("deliveryPin", deliveryPin)
             .put("deliveredAt", System.currentTimeMillis())
             .put("orderEarnings", earningsJson)
         if (!deliveryProofPhoto.isNullOrBlank()) {
