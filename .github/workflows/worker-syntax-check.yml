@@ -117,8 +117,9 @@ jobs:
           const payoutEnd = source.indexOf('// PHASE 11: RIDER COD SETTLEMENT HISTORY / SUBMISSION', payoutStart);
           requireCheck(payoutStart >= 0 && payoutEnd > payoutStart, 'Rider payout route is missing');
           const payout = source.slice(payoutStart, payoutEnd);
-          requireCheck(payout.includes('rider_payout_allocations') && payout.includes('LOWER(de.status) = \'pending\''), 'Payout must allocate only pending delivery earnings');
-          requireCheck(payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout amount must exactly match available earnings and allocate atomically');
+          requireCheck(payout.includes('rider_payout_allocations') && payout.includes('rider_payout_allocation_parts') && payout.includes("LOWER(de.status)='pending'"), 'Payout must allocate only unallocated pending delivery earnings');
+          requireCheck(payout.includes('remaining_paise') && payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout must support partial earning allocation and commit atomically');
+          requireCheck(source.includes('amount_paise <= (') && source.includes("r.status='paid'"), 'A delivery earning must remain pending until its full amount has been paid');
           const riderVm = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
           const riderRepo = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
           requireCheck(riderVm.includes('deliveryPin = cleanPin'), 'Rider ViewModel must forward Customer PIN');
