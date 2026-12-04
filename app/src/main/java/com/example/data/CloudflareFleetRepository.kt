@@ -947,7 +947,7 @@ private fun parseAdminSettings(settingsObj: JSONObject?, agreementObj: JSONObjec
         riderDistanceBasePay = settingsObj?.dblOrNull("riderDistanceBasePay") ?: 0.0,
         riderBaseDistanceKm = settingsObj?.dblOrNull("riderBaseDistanceKm") ?: 0.0,
         riderMinTripEarning = settingsObj?.dblOrNull("riderMinTripEarning") ?: 0.0,
-        distanceRoadMultiplier = (settingsObj?.dblOrNull("distanceRoadMultiplier") ?: 1.0).coerceIn(1.0, 2.5),
+        distanceRoadMultiplier = (settingsObj?.dblOrNull("distanceRoadMultiplier") ?: 1.0).coerceIn(0.1, 5.0),
         maxRiderCashLimit = settingsObj?.dblOrNull("maxRiderCashLimit")?.takeIf { it > 0 } ?: 3000.0,
         riderAcceptTimeoutSec = settingsObj?.intOrNull("riderAcceptTimeoutSec")?.takeIf { it >= 15 } ?: 45,
         minRiderPayout = settingsObj?.dblOrNull("minRiderPayout")?.takeIf { it >= 1 } ?: 10.0,
