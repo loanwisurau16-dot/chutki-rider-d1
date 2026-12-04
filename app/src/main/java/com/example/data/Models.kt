@@ -264,7 +264,8 @@ data class RiderFinancialSummary(
     val totalEarned: Double = 0.0,
     val paidPayout: Double = 0.0,
     val pendingPayout: Double = 0.0,
-    val availablePayout: Double = 0.0
+    val availablePayout: Double = 0.0,
+    val unreconciledDeliveredOrders: Int = 0
 )
 
 data class RiderRating(
