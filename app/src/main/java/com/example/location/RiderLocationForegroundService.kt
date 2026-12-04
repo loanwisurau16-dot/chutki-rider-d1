@@ -65,6 +65,7 @@ class RiderLocationForegroundService : Service() {
         const val EXTRA_ONLINE = "extra_rider_online"
 
         const val UPDATE_INTERVAL_MS = 10_000L
+        private const val MAX_LOCATION_FIX_AGE_MS = 120_000L
 
         private val _telemetry = MutableStateFlow(LiveLocationTelemetry())
         val telemetry: StateFlow<LiveLocationTelemetry> = _telemetry.asStateFlow()
@@ -201,7 +202,7 @@ class RiderLocationForegroundService : Service() {
                         startLocationUpdates()
                         startTenSecondSyncLoop(uid)
                     }
-                    latestLocation?.let { loc ->
+                    latestLocation?.takeIf { isFreshLocationFix(it) }?.let { loc ->
                         val lat = Math.round(loc.latitude * 1_000_000.0) / 1_000_000.0
                         val lng = Math.round(loc.longitude * 1_000_000.0) / 1_000_000.0
                         val accuracy = if (loc.hasAccuracy()) Math.round(loc.accuracy) else null
@@ -333,6 +334,11 @@ class RiderLocationForegroundService : Service() {
 
     private fun onLocationFixReceived(location: Location) {
         val now = System.currentTimeMillis()
+        val fixAtMs = location.time
+        if (!isFreshLocationFix(location, now)) {
+            Log.d("RiderLocationFGS", "Ignoring stale GPS fix; last fix timestamp=$fixAtMs")
+            return
+        }
         val lat = Math.round(location.latitude * 1_000_000.0) / 1_000_000.0
         val lng = Math.round(location.longitude * 1_000_000.0) / 1_000_000.0
         val fraudCheck = SecurityShield.validateLocationFix(
@@ -342,7 +348,7 @@ class RiderLocationForegroundService : Service() {
             prevLat = lastValidLat,
             prevLng = lastValidLng,
             prevFixAtMs = lastValidFixAtMs,
-            nowMs = now
+            nowMs = fixAtMs
         )
         if (!fraudCheck.isValid) {
             _telemetry.update {
@@ -364,7 +370,7 @@ class RiderLocationForegroundService : Service() {
 
         lastValidLat = lat
         lastValidLng = lng
-        lastValidFixAtMs = now
+        lastValidFixAtMs = fixAtMs
         latestLocation = location
         val accuracy = if (location.hasAccuracy()) Math.round(location.accuracy) else null
         val speedKmh = if (location.hasSpeed()) Math.round(location.speed * 3.6f).coerceAtLeast(0) else null
@@ -381,7 +387,7 @@ class RiderLocationForegroundService : Service() {
                 speedKmh = speedKmh,
                 bearingDeg = bearingDeg,
                 batteryPct = batteryPct,
-                lastFixAtMs = now,
+                lastFixAtMs = fixAtMs,
                 permissionMissing = false,
                 mockLocationDetected = false,
                 spoofReason = null
@@ -397,6 +403,9 @@ class RiderLocationForegroundService : Service() {
         }
     }
 
+    private fun isFreshLocationFix(location: Location, nowMs: Long = System.currentTimeMillis()): Boolean =
+        RiderMapsNavigator.isFreshLocationTimestamp(location.time, nowMs, MAX_LOCATION_FIX_AGE_MS)
+
     private fun startTenSecondSyncLoop(uid: String) {
         syncTickerJob?.cancel()
         syncTickerJob = serviceScope.launch {
@@ -404,6 +413,7 @@ class RiderLocationForegroundService : Service() {
             while (isActive) {
                 delay(UPDATE_INTERVAL_MS)
                 val loc = latestLocation ?: continue
+                if (!isFreshLocationFix(loc)) continue
                 val lat = Math.round(loc.latitude * 1_000_000.0) / 1_000_000.0
                 val lng = Math.round(loc.longitude * 1_000_000.0) / 1_000_000.0
                 val accuracy = if (loc.hasAccuracy()) Math.round(loc.accuracy) else null
