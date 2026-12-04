@@ -716,6 +716,7 @@ fun FleetRootScreen(
                                                     pendingPayoutAmount = uiState.pendingPayoutAmount,
                                                     totalRiderEarned = uiState.totalRiderEarned,
                                                     totalRiderPaidPayout = uiState.totalRiderPaidPayout,
+                                                    unreconciledDeliveredOrders = uiState.authoritativeFinancialSummary?.unreconciledDeliveredOrders ?: 0,
                                                     payouts = uiState.riderPayouts,
                                                     onOpenWithdrawModal = viewModel::openPayoutModal,
                                                     onOpenProfile = { viewModel.selectTab(RiderTab.PROFILE) }
