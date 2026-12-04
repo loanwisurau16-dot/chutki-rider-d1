@@ -1696,26 +1696,9 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
 
         for (o in trip.orders) {
             val expiresAt = o.deliveryOtpExpiresAt
-            if (expiresAt != null && now > expiresAt) {
-                repo.logSecurityEvent(uid, o.orderId, "DELIVERY_OTP_EXPIRED", "Attempted delivery with expired OTP", "BLOCKED")
+            if (expiresAt == null || expiresAt <= 0L || now > expiresAt) {
+                repo.logSecurityEvent(uid, o.orderId, "DELIVERY_OTP_EXPIRED", "Attempted delivery with missing or expired OTP", "BLOCKED")
                 showToast("Delivery OTP expired! Contact Admin for Admin Exception.", ToastType.DANGER)
-                return
-            }
-            val matched = when {
-                !o.deliveryOtpHash.isNullOrBlank() -> SecurityUtils.sha256Hex("${o.orderId}:$cleanPin") == o.deliveryOtpHash
-                !o.deliveryOtp.isNullOrBlank() -> cleanPin == o.deliveryOtp
-                else -> false
-            }
-            if (!matched) {
-                guard.fails += 1
-                repo.logSecurityEvent(uid, o.orderId, "DELIVERY_OTP_FAILED", "Wrong Customer Delivery PIN attempt #${guard.fails}", "BLOCKED")
-                if (guard.fails >= 3) {
-                    guard.lockedUntilMs = now + 60_000L
-                    guard.fails = 0
-                    showToast("3 Wrong Attempts! Locked 60s.", ToastType.DANGER)
-                } else {
-                    showToast("Wrong PIN! (${3 - guard.fails} left)", ToastType.DANGER)
-                }
                 return
             }
         }
@@ -1735,11 +1718,14 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 repo.completeDelivery(
                     orderIds = trip.orders.map { it.orderId },
                     uid = uid,
+                    deliveryPin = cleanPin,
                     deliveryProofPhoto = deliveryProofPhoto,
                     orderEarnings = orderEarnings
                 )
             }
                 .onSuccess {
+                    guard.fails = 0
+                    guard.lockedUntilMs = 0L
                     closeModal()
                     showToast(
                         "PIN Verified! Trip Completed (+${RiderEarningsCalculator.formatRupees(tripEarnedTotal)})!",
@@ -1747,7 +1733,17 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }.onFailure { err ->
                     _uiState.update { it.copy(isModalBusy = false) }
-                    showToast("Error completing trip: ${err.message}", ToastType.DANGER)
+                    guard.fails += 1
+                    trip.orders.forEach { order ->
+                        repo.logSecurityEvent(uid, order.orderId, "DELIVERY_OTP_REJECTED", "Server rejected delivery PIN attempt #${guard.fails}", "BLOCKED")
+                    }
+                    if (guard.fails >= 3) {
+                        guard.lockedUntilMs = System.currentTimeMillis() + 60_000L
+                        guard.fails = 0
+                        showToast("3 rejected PIN attempts. Wait 60 seconds.", ToastType.DANGER)
+                    } else {
+                        showToast("Delivery PIN verification failed: ${err.message}", ToastType.DANGER)
+                    }
                 }
         }
     }
