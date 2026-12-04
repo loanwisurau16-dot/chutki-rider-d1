@@ -159,7 +159,7 @@ async function getRiderEarningConfig(env) {
   const multiplier = Number(admin.distanceRoadMultiplier ?? 1);
 
   return {
-    minimumPaise: Math.round((Number.isFinite(minimum) && minimum >= 0 ? minimum : 20) * 100),
+    minimumPaise: Math.round((Number.isFinite(minimum) && minimum > 0 ? minimum : 20) * 100),
     includedKm: Number.isFinite(included) && included >= 0 ? included : 2,
     extraPerKmPaise: Math.round((Number.isFinite(extra) && extra >= 0 ? extra : 6) * 100),
     distanceEarningsEnabled: admin.distanceEarningsEnabled !== false,
