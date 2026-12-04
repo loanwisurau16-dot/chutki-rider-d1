@@ -1,0 +1,83 @@
+name: Worker HTTP Smoke Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'cloudflare-backend/src/**'
+      - '.github/workflows/worker-http-smoke-test.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check deployed Worker health and D1 connection
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev"
+          status="$(curl --connect-timeout 15 --max-time 30 -sS -o health.json -w '%{http_code}' "$URL/api/health")"
+          test "$status" = "200"
+          node -e "const x=require('./health.json'); if(x.success!==true || x.database!=='connected') process.exit(1); console.log('Worker health and D1: PASS', x.databaseRoundTripMs)"
+
+      - name: Check rider public earning configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev"
+          curl --connect-timeout 15 --max-time 30 --fail --silent --show-error "$URL/api/public-settings" -o rider-settings.json
+          node <<'NODE'
+          const x = require('./rider-settings.json');
+          if (x.success !== true || !x.settings) throw new Error('Public rider settings unavailable');
+          const s = x.settings;
+          const minimum = Number(s.riderMinTripEarning ?? s.riderBaseFee);
+          const included = Number(s.riderBaseDistanceKm);
+          const extra = Number(s.riderPerKmRate);
+          const multiplier = Number(s.distanceRoadMultiplier ?? 1);
+          if (!Number.isFinite(minimum) || minimum <= 0) throw new Error('Minimum trip earning must be positive');
+          if (!Number.isFinite(included) || included < 0) throw new Error('Included distance is invalid');
+          if (!Number.isFinite(extra) || extra < 0) throw new Error('Extra per-KM rate is invalid');
+          if (!Number.isFinite(multiplier) || multiplier < 0.1 || multiplier > 5) throw new Error('Road multiplier is invalid');
+          console.log(JSON.stringify({minimumPaise:Math.round(minimum*100),includedKm:included,extraPerKmPaise:Math.round(extra*100),distanceEarningsEnabled:s.distanceEarningsEnabled,multiplier},null,2));
+          NODE
+
+      - name: Check public Customer catalog visibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev"
+          curl --connect-timeout 15 --max-time 30 --fail --silent --show-error "$URL/api/catalog/public" -o catalog.json
+          node <<'NODE'
+          const x = require('./catalog.json');
+          if (x.success !== true) throw new Error('Public catalog API failed');
+          const stores = x.stores || {};
+          const menus = x.menus || {};
+          const visibleStores = Object.values(stores).filter(s => s.approved === true && s.suspended !== true);
+          const visibleProducts = Object.entries(menus).flatMap(([storeId, rows]) =>
+            Object.values(rows || {}).filter(p => stores[storeId]?.approved === true && stores[storeId]?.suspended !== true && p.available === true && p.adminApproved === true)
+          );
+          console.log(JSON.stringify({stores:visibleStores.length,products:visibleProducts.length},null,2));
+          if (!visibleStores.length || !visibleProducts.length) throw new Error('Customer catalog visibility is empty');
+          NODE
+
+      - name: Check stored D1 JPEG through legacy and normalized routes
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://chutki-api.nurhussainpramanik15.workers.dev"
+          LEGACY="$BASE/api/images/014d9a60-3d46-48b1-b6ab-733aa3be9977"
+          NORMALIZED="$BASE/api/product-images/products/4e126513-6b40-4170-8a7f-3d3c05c81bf0/014d9a60-3d46-48b1-b6ab-733aa3be9977.jpg"
+          for entry in "legacy:$LEGACY" "normalized:$NORMALIZED"; do
+            name="${entry%%:*}"
+            url="${entry#*:}"
+            status="$(curl --connect-timeout 15 --max-time 45 -sS -D "$name.headers" -o "$name.bin" -w '%{http_code}' "$url")"
+            test "$status" = "200"
+            grep -qi '^content-type: image/jpeg' "$name.headers"
+            test "$(wc -c < "$name.bin")" -gt 1000
+            test "$(xxd -p -l 3 "$name.bin")" = "ffd8ff"
+            echo "$name image route: PASS"
+          done
