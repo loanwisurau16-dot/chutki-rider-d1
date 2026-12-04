@@ -1,5 +1,5 @@
 name: Worker HTTP Smoke Tests
-# Post-deploy validation trigger: Chutki API Worker version 110.
+# Post-deploy validation trigger: Chutki API Worker version 111.
 # Runs against the live Worker after a source deployment; never mutates D1.
 
 on:
@@ -76,12 +76,12 @@ jobs:
           assert(route.includes('delivery_otp_expires_at') && route.includes('nowMs>expiresAt'), 'Completion must reject expired PINs');
           assert(route.includes('env.DB.batch(statements)') && route.includes('DELIVERY_GUARD'), 'Multi-order completion must use an atomic guarded D1 batch');
           assert(route.includes('delivery_otp_hash=NULL'), 'A successfully used delivery PIN must be invalidated');
-          assert(route.includes('delivery_pin_attempts/') && route.includes('DELIVERY_PIN_LOCKED') && route.includes('lockedUntil'), 'Worker must rate-limit repeated wrong delivery PIN attempts');
+          assert(route.includes('delivery_pin_attempts/') && route.includes('o.batch_group_id||id') && route.includes('DELIVERY_PIN_LOCKED') && route.includes('lockedUntil'), 'Worker must rate-limit PIN attempts across the checkout group');
           const singleStart = worker.indexOf('url.pathname === "/api/rider/complete-delivery"');
           const singleEnd = worker.indexOf('// RIDER: UPDATE BASIC PROFILE DETAILS', singleStart);
           if (singleStart < 0 || singleEnd < 0) throw new Error('Legacy single-order completion route missing');
           const single = worker.slice(singleStart, singleEnd);
-          assert(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)'), 'Legacy completion route must also verify the server-stored Customer PIN');
+          assert(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)') && single.includes('order.batch_group_id || orderId'), 'Legacy completion route must verify PIN and share checkout-group lockout');
           assert(worker.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Android API alias must forward the PIN');
           assert(worker.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the same raw 4-digit PIN that is shown to Customer');
           assert(repo.includes('.put("deliveryPin", deliveryPin)'), 'Rider Android repository must send the entered PIN');
