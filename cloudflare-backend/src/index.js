@@ -303,14 +303,26 @@ export default {
           "legalDocuments"
         ];
         const placeholders = publicKeys.map(() => "?").join(",");
-        const rows = await env.DB.prepare(
-          `SELECT key, value FROM app_settings WHERE key IN (${placeholders})`
-        ).bind(...publicKeys).all();
+        const [rows, publishedRow] = await Promise.all([
+          env.DB.prepare(
+            `SELECT key, value FROM app_settings WHERE key IN (${placeholders})`
+          ).bind(...publicKeys).all(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first()
+        ]);
         const settings = {};
         for (const row of rows.results || []) {
           try { settings[row.key] = JSON.parse(row.value); }
           catch { settings[row.key] = Number.isFinite(Number(row.value)) && String(row.value).trim() !== "" ? Number(row.value) : row.value; }
         }
+        // Merge only the explicit public allowlist from the Admin-published D1 projection.
+        try {
+          const published = publishedRow?.value_json ? JSON.parse(publishedRow.value_json) : {};
+          if (published && typeof published === "object" && !Array.isArray(published)) {
+            for (const key of publicKeys) {
+              if (Object.prototype.hasOwnProperty.call(published, key)) settings[key] = published[key];
+            }
+          }
+        } catch {}
         const earningConfig = await getRiderEarningConfig(env);
         settings.riderBaseFee = earningConfig.minimumPaise / 100;
         settings.riderMinTripEarning = earningConfig.minimumPaise / 100;
