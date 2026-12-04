@@ -129,6 +129,14 @@ jobs:
           assert(payout.includes('rider_payout_allocations') && payout.includes('rider_payout_allocation_parts') && payout.includes("LOWER(de.status)='pending'"), 'Payout must allocate only unallocated pending earnings');
           assert(payout.includes('remaining_paise') && payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout must support partial earning amounts and allocate atomically');
           assert(source.includes("r.status='paid'") && source.includes('amount_paise <= ('), 'A delivery earning must not be marked paid until fully paid');
+          assert(payout.includes('SELECT SUM(amount_paise) FROM rider_payout_allocation_parts'), 'Payout balance must subtract partial allocations already reserved');
+          const adminPayoutStart = source.indexOf('if (b.action === "payout-update")');
+          const adminPayoutEnd = source.indexOf('if (b.action === "cod-settlement-record")', adminPayoutStart);
+          const adminPayout = source.slice(adminPayoutStart, adminPayoutEnd);
+          assert(adminPayoutStart >= 0 && adminPayoutEnd > adminPayoutStart, 'Admin generic payout action missing');
+          assert(adminPayout.includes('allocatedTotal!==Number(payout.amount_paise)'), 'Admin must verify payout allocations before marking paid');
+          assert(adminPayout.includes('DELETE FROM rider_payout_allocation_parts'), 'Rejected Admin payout must release partial allocations');
+          assert(adminPayout.includes("r.status='paid'"), 'Admin must keep partially paid earnings open');
           console.log('Checkout, stock, Store pickup and payout invariants: PASS');
           NODE
 
