@@ -25,6 +25,18 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify canonical Customer Worker source mirror
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --retry 3 --retry-all-errors \
+            https://raw.githubusercontent.com/loanwisurau16-dot/Chutki-User-v1/main/cloudflare-worker/src/index.js \
+            --output /tmp/canonical-worker.js
+          if ! cmp -s cloudflare-backend/src/index.js /tmp/canonical-worker.js; then
+            echo "Rider Worker mirror is out of sync with canonical Customer Worker source."
+            diff -u cloudflare-backend/src/index.js /tmp/canonical-worker.js | head -120 || true
+            exit 1
+          fi
+          echo "Rider Worker mirror matches the canonical Customer Worker source."
       - name: Validate Worker module syntax
         run: node --check --input-type=module < cloudflare-backend/src/index.js
       - name: Verify pickup security invariants
