@@ -80,7 +80,7 @@ jobs:
           const singleEnd = worker.indexOf('// RIDER: UPDATE BASIC PROFILE DETAILS', singleStart);
           if (singleStart < 0 || singleEnd < 0) throw new Error('Legacy single-order completion route missing');
           const single = worker.slice(singleStart, singleEnd);
-          assert(single.includes('delivery_pin') && single.includes('pin!==String(order.delivery_otp_hash)'), 'Legacy completion route must also verify the server-stored Customer PIN');
+          assert(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)'), 'Legacy completion route must also verify the server-stored Customer PIN');
           assert(worker.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Android API alias must forward the PIN');
           assert(worker.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the same raw 4-digit PIN that is shown to Customer');
           assert(repo.includes('.put("deliveryPin", deliveryPin)'), 'Rider Android repository must send the entered PIN');
