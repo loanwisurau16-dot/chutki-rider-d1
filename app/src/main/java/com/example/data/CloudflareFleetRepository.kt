@@ -275,7 +275,8 @@ class CloudflareFleetRepository(context: Context) {
             method: String,
             path: String,
             body: JSONObject? = null,
-            requireAuth: Boolean = true
+            requireAuth: Boolean = true,
+            tokenOverride: String? = null
         ): Result<JSONObject> = withContext(Dispatchers.IO) {
             val baseUrl = resolveBaseUrl()
             if (baseUrl.isBlank() || !isConfiguredBackendUrl()) {
@@ -285,7 +286,7 @@ class CloudflareFleetRepository(context: Context) {
                     )
                 )
             }
-            val token = currentToken
+            val token = tokenOverride ?: currentToken
             if (requireAuth && token.isBlank()) {
                 return@withContext Result.failure(UnauthorizedBackendException("Not signed in to Cloudflare backend."))
             }
@@ -458,16 +459,22 @@ class CloudflareFleetRepository(context: Context) {
     }
 
     suspend fun signOut(uid: String?) {
-        if (!uid.isNullOrBlank() && engine.currentToken.isNotBlank()) {
-            runCatching {
-                engine.requestJson(
-                    "POST",
-                    "/api/auth/logout",
-                    JSONObject().put("uid", uid)
-                )
+        val token = engine.currentToken
+        // Clear the local session immediately; token revocation is best-effort in the background.
+        engine.clearSession()
+        if (!uid.isNullOrBlank() && token.isNotBlank()) {
+            engine.scope.launch {
+                runCatching {
+                    engine.requestJson(
+                        "POST",
+                        "/api/auth/logout",
+                        JSONObject().put("uid", uid),
+                        requireAuth = true,
+                        tokenOverride = token
+                    )
+                }
             }
         }
-        engine.clearSession()
     }
 
     private fun mapAuthError(t: Throwable): String {
