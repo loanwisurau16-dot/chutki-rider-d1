@@ -3,6 +3,7 @@ package com.example
 import com.example.data.AdminSettings
 import com.example.data.OrderRecord
 import com.example.data.RiderEarningsCalculator
+import com.example.data.RiderPayoutRecord
 import com.example.data.StoreInfo
 import com.example.data.TripGroup
 import org.junit.Assert.assertEquals
