@@ -16,6 +16,8 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout Worker source for static security assertions
+        uses: actions/checkout@v4
       - name: Check deployed Worker health and D1 connection
         shell: bash
         run: |
