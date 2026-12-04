@@ -27,3 +27,31 @@ jobs:
           node-version: '22'
       - name: Validate Worker module syntax
         run: node --check --input-type=module < cloudflare-backend/src/index.js
+      - name: Verify pickup security invariants
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          const source = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const primaryStart = source.indexOf('url.pathname === "/api/rider/verify-pickup"');
+          const primaryEnd = source.indexOf('// RIDER: MARK ORDER DELIVERED', primaryStart);
+          const legacyStart = source.indexOf('const riderPickupMatch = url.pathname.match');
+          const legacyEnd = source.indexOf('// ADMIN: STORE PARTNER APPLICATION REVIEW', legacyStart);
+          const adminStart = source.indexOf('url.pathname === "/api/admin/orders/status"');
+          const adminEnd = source.indexOf('// ADMIN: LIST ORDERS (read-only)', adminStart);
+          const primary = source.slice(primaryStart, primaryEnd);
+          const legacy = source.slice(legacyStart, legacyEnd);
+          const admin = source.slice(adminStart, adminEnd);
+          const requireCheck = (condition, message) => {
+            if (!condition) throw new Error(message);
+          };
+          requireCheck(primaryStart >= 0 && primaryEnd > primaryStart, 'Primary pickup route is missing');
+          requireCheck(primary.includes('submittedHash !== order.pickup_code_hash'), 'Primary route must verify the Store-issued random hash');
+          requireCheck(primary.includes('cancellation_locked=1') && primary.includes('pickup_verified_at=?'), 'Primary pickup must timestamp and lock cancellation');
+          requireCheck(legacyStart >= 0 && legacyEnd > legacyStart, 'Legacy pickup adapter is missing');
+          requireCheck(legacy.includes('submittedHash !== order.pickup_code_hash'), 'Legacy route must use the same random pickup hash');
+          requireCheck(!legacy.includes('Math.imul(h,31)') && !legacy.includes('const expected=String((h==='), 'Order-ID-derived predictable pickup code is forbidden');
+          requireCheck(legacy.includes('cancellation_locked=1') && legacy.includes('pickup_verified_at=?'), 'Legacy pickup must also set pickup lock');
+          requireCheck(admin.includes('% 9000 + 1000'), 'Admin ready code must match the 4-digit Rider input');
+          requireCheck(admin.includes('out_for_delivery: ["picked_up"]'), 'Admin cannot bypass Store pickup verification');
+          console.log('Pickup security invariants: PASS');
+          NODE
