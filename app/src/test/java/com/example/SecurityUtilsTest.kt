@@ -22,6 +22,16 @@ class SecurityUtilsTest {
     }
 
     @Test
+    fun `formatWhatsAppDigits normalizes Indian mobile prefixes without duplicating country code`() {
+        assertEquals("919876543210", SecurityUtils.formatWhatsAppDigits("9876543210"))
+        assertEquals("919876543210", SecurityUtils.formatWhatsAppDigits("+91 98765-43210"))
+        assertEquals("919876543210", SecurityUtils.formatWhatsAppDigits("0919876543210"))
+        assertEquals("919876543210", SecurityUtils.formatWhatsAppDigits("0091 9876543210"))
+        assertEquals("", SecurityUtils.formatWhatsAppDigits("12345"))
+        assertEquals("", SecurityUtils.formatWhatsAppDigits("91987654321099"))
+    }
+
+    @Test
     fun `sha256Hex matches standard SHA-256 output`() {
         val hash = SecurityUtils.sha256Hex("order123:4567")
         assertEquals(64, hash.length)
