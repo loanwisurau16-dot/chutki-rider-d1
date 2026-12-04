@@ -1,5 +1,5 @@
 name: Worker HTTP Smoke Tests
-# Post-deploy validation trigger: Chutki API Worker version 112.
+# Post-deploy validation trigger: Chutki API Worker version 113.
 # Runs against the live Worker after a source deployment; never mutates D1.
 
 on:
@@ -49,17 +49,21 @@ jobs:
           assert(primary.includes('submittedHash !== order.pickup_code_hash'), 'Primary Rider pickup must verify the Store random hash');
           assert(primary.includes('pickup_verified_at=?') && primary.includes('cancellation_locked=1'), 'Primary pickup must timestamp and lock cancellation');
           assert(primary.includes('pickup_code_attempts/') && primary.includes('PICKUP_CODE_LOCKED') && primary.includes('PICKUP_VERIFY_GUARD') && primary.includes('env.DB.batch(['), 'Primary pickup must rate-limit bad codes and atomically commit pickup/event');
+          assert(primary.includes('const attemptPath = "pickup_code_attempts/" + orderId;') && !primary.includes('authResult.user.id + "/" + orderId'), 'Pickup lockout must be order-wide across Rider reassignment');
           assert(legacy.includes('submittedHash !== order.pickup_code_hash'), 'Legacy pickup route must use the same Store random hash');
           assert(!legacy.includes('Math.imul(h,31)') && !legacy.includes('const expected=String((h==='), 'Order-ID-derived pickup credentials are forbidden');
           assert(legacy.includes('pickup_verified_at=?') && legacy.includes('cancellation_locked=1'), 'Legacy pickup must also set the cancellation lock');
           assert(legacy.includes('pickup_code_attempts/') && legacy.includes('PICKUP_CODE_LOCKED') && legacy.includes('PICKUP_LEGACY_GUARD') && legacy.includes('env.DB.batch(['), 'Legacy pickup must share lockout and atomically commit pickup/event');
+          assert(legacy.includes('const attemptPath = "pickup_code_attempts/" + orderId;'), 'Legacy pickup lockout must also be order-wide');
           assert(store.includes('crypto.getRandomValues') && store.includes('pickup_code_hash'), 'Store must issue random pickup code and store only its hash');
           assert(store.includes('isReissue') && store.includes('pickup_verified_at == null') && store.includes('cancellation_locked'), 'Store may reissue only before Rider pickup verification');
           assert(store.includes('pickup_code_hash IS ?') && store.includes('PICKUP_GUARD') && store.includes('env.DB.batch(statements)'), 'Store reissue must compare-and-swap the hash and audit atomically');
+          assert(store.includes('"pickup_code_attempts/" + orderId'), 'Store reissue must clear the order-wide pickup lockout');
           assert(store.includes('DELETE FROM admin_documents') && store.includes('previous code invalidated'), 'Store reissue must invalidate previous code and clear old lockout');
           assert(admin.includes('% 9000 + 1000'), 'Admin READY code must be 4 digits');
           assert(admin.includes('out_for_delivery: ["picked_up"]'), 'Admin cannot bypass verified pickup');
           assert(admin.includes('isReadyReissue') && admin.includes('pickup_code_hash IS ?') && admin.includes('PICKUP_ADMIN_GUARD') && admin.includes('env.DB.batch(statements)'), 'Admin pickup-code reissue must be atomic and compare-and-swap guarded');
+          assert(admin.includes('"pickup_code_attempts/" + orderId'), 'Admin reissue must clear the order-wide pickup lockout');
           assert(admin.includes('pickup_code_attempts/') && admin.includes('DELETE FROM admin_documents'), 'Admin reissue must clear obsolete pickup lockout');
           console.log('Pickup and post-pickup cancellation policy: PASS');
           NODE
