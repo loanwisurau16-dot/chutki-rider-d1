@@ -130,7 +130,7 @@ fun EarningsScreen(
                             )
                             if (pendingPayoutAmount > 0.0) {
                                 Text(
-                                    text = "Pending Withdrawal Approval: ₹%.2f".format(pendingPayoutAmount),
+                                    text = "Reserved Withdrawal Amount: ₹%.2f".format(pendingPayoutAmount),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = AmberWarning
