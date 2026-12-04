@@ -125,6 +125,13 @@ jobs:
           requireCheck(!riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$cleanPin")') && !riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$codeOnly")'), 'Rider app must not compare incompatible local PIN hashes');
           requireCheck(riderVm.includes('A standalone Delivery PIN does not contain an order ID'), 'Standalone Customer QR must defer PIN verification to Worker');
           requireCheck(riderRepo.includes('.put("deliveryPin", deliveryPin)'), 'Rider repository must send deliveryPin to Worker');
+          const adminOrdersStart = source.indexOf('if (url.pathname === "/api/admin/orders" && request.method === "GET")');
+          const adminStoresStart = source.indexOf('// ADMIN: LIST STORES (read-only)', adminOrdersStart);
+          const adminOrders = source.slice(adminOrdersStart, adminStoresStart);
+          requireCheck(adminOrdersStart >= 0 && adminStoresStart > adminOrdersStart, 'Admin order-list route is missing');
+          requireCheck(adminOrders.includes('o.customer_address'), 'Admin order API must return the persisted delivery address');
+          requireCheck(adminOrders.includes('o.discount_paise'), 'Admin order API must return the authoritative discount amount');
+          console.log('Admin order address and discount contract: PASS');
           console.log('Customer checkout, Store readiness, Rider delivery and payout invariants: PASS');
           console.log('Pickup and delivery PIN security invariants: PASS');
 
