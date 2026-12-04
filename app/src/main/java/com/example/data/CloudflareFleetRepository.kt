@@ -269,7 +269,8 @@ class CloudflareFleetRepository(context: Context) {
                                 totalEarned = summary.optLong("totalEarnedPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 paidPayout = summary.optLong("paidPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 pendingPayout = summary.optLong("pendingPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
-                                availablePayout = summary.optLong("availablePayoutPaise", 0L).coerceAtLeast(0L) / 100.0
+                                availablePayout = summary.optLong("availablePayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                unreconciledDeliveredOrders = summary.optInt("unreconciledDeliveredOrders", 0).coerceAtLeast(0)
                             )
                         } ?: prev.financialSummary,
                         profileLoadedForUid = uid
