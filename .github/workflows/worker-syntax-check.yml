@@ -120,6 +120,14 @@ jobs:
           requireCheck(payout.includes('rider_payout_allocations') && payout.includes('rider_payout_allocation_parts') && payout.includes("LOWER(de.status)='pending'"), 'Payout must allocate only unallocated pending delivery earnings');
           requireCheck(payout.includes('remaining_paise') && payout.includes('total !== amountPaise') && payout.includes('env.DB.batch(statements)'), 'Payout must support partial earning allocation and commit atomically');
           requireCheck(source.includes('amount_paise <= (') && source.includes("r.status='paid'"), 'A delivery earning must remain pending until its full amount has been paid');
+          requireCheck(payout.includes('SELECT SUM(amount_paise) FROM rider_payout_allocation_parts'), 'Payout balance must subtract previously reserved partial earnings');
+          const adminPayoutStart = source.indexOf('if (b.action === "payout-update")');
+          const adminPayoutEnd = source.indexOf('if (b.action === "cod-settlement-record")', adminPayoutStart);
+          const adminPayout = source.slice(adminPayoutStart, adminPayoutEnd);
+          requireCheck(adminPayoutStart >= 0 && adminPayoutEnd > adminPayoutStart, 'Admin generic payout action missing');
+          requireCheck(adminPayout.includes('allocatedTotal!==Number(payout.amount_paise)'), 'Admin must match payout allocation total before marking paid');
+          requireCheck(adminPayout.includes('DELETE FROM rider_payout_allocation_parts'), 'Admin reject must release partial payout allocations');
+          requireCheck(adminPayout.includes("r.status='paid'"), 'Admin must mark an earning paid only after all portions are paid');
           const riderVm = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
           const riderRepo = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
           requireCheck(riderVm.includes('deliveryPin = cleanPin'), 'Rider ViewModel must forward Customer PIN');
