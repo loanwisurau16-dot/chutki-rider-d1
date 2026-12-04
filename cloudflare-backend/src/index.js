@@ -136,6 +136,37 @@ function checkRole(user, allowedRoles) {
   return null;
 }
 
+// Admin-configured earning values take precedence; original D1 keys remain the safe fallback.
+async function getRiderEarningConfig(env) {
+  const [rows, adminRow] = await Promise.all([
+    env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('rider_earning_minimum_paise','rider_earning_included_km','rider_earning_extra_per_km_paise')").all(),
+    env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='admin/settings' LIMIT 1").first()
+  ]);
+  const stored = {};
+  for (const row of rows.results || []) {
+    const value = Number(row.value);
+    if (Number.isFinite(value)) stored[row.key] = value;
+  }
+  let admin = {};
+  try {
+    const parsed = adminRow?.value_json ? JSON.parse(adminRow.value_json) : {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) admin = parsed;
+  } catch {}
+
+  const minimum = Number(admin.riderMinTripEarning ?? (stored.rider_earning_minimum_paise ?? 2000) / 100);
+  const included = Number(admin.riderBaseDistanceKm ?? stored.rider_earning_included_km ?? 2);
+  const extra = Number(admin.riderPerKmRate ?? (stored.rider_earning_extra_per_km_paise ?? 600) / 100);
+  const multiplier = Number(admin.distanceRoadMultiplier ?? 1);
+
+  return {
+    minimumPaise: Math.round((Number.isFinite(minimum) && minimum >= 0 ? minimum : 20) * 100),
+    includedKm: Number.isFinite(included) && included >= 0 ? included : 2,
+    extraPerKmPaise: Math.round((Number.isFinite(extra) && extra >= 0 ? extra : 6) * 100),
+    distanceEarningsEnabled: admin.distanceEarningsEnabled !== false,
+    distanceRoadMultiplier: Number.isFinite(multiplier) && multiplier >= 0.1 && multiplier <= 5 ? multiplier : 1
+  };
+}
+
 // Rider operational access requires explicit Admin approval.
 async function checkRiderOperationalAccess(user, env) {
   const profile = await env.DB.prepare(
@@ -280,10 +311,13 @@ export default {
           try { settings[row.key] = JSON.parse(row.value); }
           catch { settings[row.key] = Number.isFinite(Number(row.value)) && String(row.value).trim() !== "" ? Number(row.value) : row.value; }
         }
-        settings.riderBaseFee = Number(settings.rider_earning_minimum_paise || 2000) / 100;
-        settings.riderPerKmRate = Number(settings.rider_earning_extra_per_km_paise || 600) / 100;
-        settings.riderBaseDistanceKm = Number(settings.rider_earning_included_km || 2);
-        settings.distanceEarningsEnabled = true;
+        const earningConfig = await getRiderEarningConfig(env);
+        settings.riderBaseFee = earningConfig.minimumPaise / 100;
+        settings.riderMinTripEarning = earningConfig.minimumPaise / 100;
+        settings.riderPerKmRate = earningConfig.extraPerKmPaise / 100;
+        settings.riderBaseDistanceKm = earningConfig.includedKm;
+        settings.distanceEarningsEnabled = earningConfig.distanceEarningsEnabled;
+        settings.distanceRoadMultiplier = earningConfig.distanceRoadMultiplier;
         return response({ success: true, settings, agreement: settings.legalDocuments || {} });
       } catch (error) {
         return response({ success: false, message: "Could not fetch public settings" }, 500);
@@ -2765,19 +2799,7 @@ if (!deliveryInfo) {
   }, 404);
 }
 
-const settings = await env.DB.prepare(`
-  SELECT key, value FROM app_settings
-  WHERE key IN (
-    'rider_earning_minimum_paise',
-    'rider_earning_included_km',
-    'rider_earning_extra_per_km_paise'
-  )
-`).all();
-
-const earningSettings = {};
-for (const item of settings.results || []) {
-  earningSettings[item.key] = Number(item.value);
-}
+const earningConfig = await getRiderEarningConfig(env);
 
 const toRad = value => value * Math.PI / 180;
 const dLat = toRad(
@@ -2803,8 +2825,11 @@ const includedKm =
 const extraPerKmPaise =
   earningSettings.rider_earning_extra_per_km_paise ?? 600;
 
-const extraKm = Math.ceil(Math.max(0, distanceKm - includedKm));
-const riderEarningPaise = minimumPaise + extraKm * extraPerKmPaise;
+const chargedDistanceKm = distanceKm * earningConfig.distanceRoadMultiplier;
+const extraKm = earningConfig.distanceEarningsEnabled
+  ? Math.ceil(Math.max(0, chargedDistanceKm - earningConfig.includedKm))
+  : 0;
+const riderEarningPaise = earningConfig.minimumPaise + extraKm * earningConfig.extraPerKmPaise;
 
     const now = new Date().toISOString();
 
@@ -3877,11 +3902,7 @@ if (
       const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
       const b=await request.json().catch(()=>({})),ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
-      const settingsRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('rider_earning_minimum_paise','rider_earning_included_km','rider_earning_extra_per_km_paise')").all();
-      const cfg={};for(const x of settingsRows.results||[])cfg[x.key]=Number(x.value);
-      const min=Number.isFinite(cfg.rider_earning_minimum_paise)?cfg.rider_earning_minimum_paise:2000;
-      const included=Number.isFinite(cfg.rider_earning_included_km)?cfg.rider_earning_included_km:2;
-      const extra=Number.isFinite(cfg.rider_earning_extra_per_km_paise)?cfg.rider_earning_extra_per_km_paise:600;
+      const earningConfig=await getRiderEarningConfig(env);
       const rad=v=>v*Math.PI/180, distance=(la1,lo1,la2,lo2)=>{const d1=rad(la2-la1),d2=rad(lo2-lo1),h=Math.sin(d1/2)**2+Math.cos(rad(la1))*Math.cos(rad(la2))*Math.sin(d2/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
       const now=new Date(Number(b.delivered_at)||Date.now()).toISOString(),proof=String(b.delivery_proof_photo||"").slice(0,1000000),completed=[];
       for(const id of ids){
@@ -3889,8 +3910,10 @@ if (
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
         if(!["picked_up","out_for_delivery"].includes(o.status))return response({success:false,message:"Order must be picked up before completion"},409);
         if(o.delivery_latitude==null||o.delivery_longitude==null||o.store_lat==null||o.store_lng==null)return response({success:false,message:"Order delivery coordinates are missing; Admin must correct the order"},409);
-        const km=distance(Number(o.store_lat),Number(o.store_lng),Number(o.delivery_latitude),Number(o.delivery_longitude));
-        const earning=min+Math.ceil(Math.max(0,km-included))*extra;
+        const rawKm=distance(Number(o.store_lat),Number(o.store_lng),Number(o.delivery_latitude),Number(o.delivery_longitude));
+        const km=rawKm*earningConfig.distanceRoadMultiplier;
+        const extraKm=earningConfig.distanceEarningsEnabled?Math.ceil(Math.max(0,km-earningConfig.includedKm)):0;
+        const earning=earningConfig.minimumPaise+extraKm*earningConfig.extraPerKmPaise;
         const upd=await env.DB.prepare("UPDATE orders SET status='delivered',updated_at=?,delivery_proof_photo=?,distance_km=?,rider_earning_paise=? WHERE id=? AND rider_id=? AND status IN ('picked_up','out_for_delivery')").bind(now,proof||null,km,earning,id,a.user.id).run();
         if(upd.meta.changes!==1)return response({success:false,message:"Order status changed during completion; refresh and retry"},409);
         await env.DB.batch([
