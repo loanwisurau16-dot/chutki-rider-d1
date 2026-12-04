@@ -151,12 +151,12 @@ data class TripGroup(
 
 data class AdminSettings(
     val upiId: String = "gossaigaonbazar@apl",
-    val riderBaseFee: Double = 25.0,
+    val riderBaseFee: Double = 20.0,
     val distanceEarningsEnabled: Boolean = true,
-    val riderPerKmRate: Double = 10.0,
+    val riderPerKmRate: Double = 6.0,
     val riderDistanceBasePay: Double = 0.0,
-    val riderBaseDistanceKm: Double = 0.0,
-    val riderMinTripEarning: Double = 0.0,
+    val riderBaseDistanceKm: Double = 2.0,
+    val riderMinTripEarning: Double = 20.0,
     val distanceRoadMultiplier: Double = 1.0,
     val maxRiderCashLimit: Double = 3000.0,
     val riderAcceptTimeoutSec: Int = 45,

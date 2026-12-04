@@ -4,6 +4,7 @@ import com.example.data.AdminSettings
 import com.example.data.OrderRecord
 import com.example.data.RiderEarningsCalculator
 import com.example.data.RiderPayoutRecord
+import com.example.data.SettlementRecord
 import com.example.data.StoreInfo
 import com.example.data.TripGroup
 import org.junit.Assert.assertEquals
@@ -12,6 +13,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.ceil
 
 class RiderEarningsCalculatorTest {
 
@@ -49,13 +51,16 @@ class RiderEarningsCalculatorTest {
         assertFalse(breakdown10.isLocked)
         assertNotNull(breakdown10.distanceKm)
         assertEquals(3.0, breakdown10.distanceKm!!, 0.05)
-        assertEquals(30.0, breakdown10.totalEarning, 0.5)
+        val startedExtraKm = ceil(
+            (breakdown10.distanceKm!! - settingsAt10.riderBaseDistanceKm).coerceAtLeast(0.0)
+        )
+        assertEquals(20.0 + startedExtraKm * 10.0, breakdown10.totalEarning, 0.001)
 
         // Admin increases per-km rate from ₹10 to ₹15 -> earning updates immediately
         val settingsAt15 = AdminSettings(riderPerKmRate = 15.0)
         val breakdown15 = RiderEarningsCalculator.calculateOrderEarning(order, gossaigaonStore, settingsAt15)
         assertTrue(breakdown15.isDistanceBased)
-        assertEquals(45.0, breakdown15.totalEarning, 0.8)
+        assertEquals(20.0 + startedExtraKm * 15.0, breakdown15.totalEarning, 0.001)
     }
 
     @Test
@@ -70,7 +75,7 @@ class RiderEarningsCalculatorTest {
         val settings = AdminSettings(riderPerKmRate = 12.0)
         val breakdown = RiderEarningsCalculator.calculateOrderEarning(order, gossaigaonStore, settings)
         assertEquals(4.5, breakdown.distanceKm!!, 0.001)
-        assertEquals(54.0, breakdown.totalEarning, 0.001)
+        assertEquals(56.0, breakdown.totalEarning, 0.001)
     }
 
     @Test
@@ -82,9 +87,9 @@ class RiderEarningsCalculatorTest {
             riderBaseDistanceKm = 2.0,
             riderMinTripEarning = 25.0
         )
-        // ₹20 base for first 2 km + (5 - 2) * ₹10 = ₹50
+        // Backend formula: ₹25 minimum covers 2 km; 3 started extra km × ₹10 = ₹55.
         val breakdown = RiderEarningsCalculator.calculateOrderEarning(order, null, settings)
-        assertEquals(50.0, breakdown.totalEarning, 0.001)
+        assertEquals(55.0, breakdown.totalEarning, 0.001)
 
         // Short 0.5 km trip enforces minimum floor ₹25
         val shortOrder = OrderRecord(orderId = "ord_4", distanceKm = 0.5)
@@ -120,7 +125,7 @@ class RiderEarningsCalculatorTest {
         val fallbackBreakdown = RiderEarningsCalculator.calculateOrderEarning(
             zeroRateOrder,
             null,
-            AdminSettings(riderPerKmRate = 0.0, riderBaseFee = 25.0)
+            AdminSettings(riderPerKmRate = 0.0, riderBaseFee = 25.0, riderMinTripEarning = 25.0)
         )
         assertFalse(fallbackBreakdown.isDistanceBased)
         assertEquals(25.0, fallbackBreakdown.totalEarning, 0.001)
@@ -151,7 +156,45 @@ class RiderEarningsCalculatorTest {
             settings = AdminSettings(riderPerKmRate = 10.0)
         )
         assertEquals(5.5, summary.totalDistanceKm!!, 0.001)
-        assertEquals(55.0, summary.totalEarning, 0.001)
-        assertEquals("5.5 km × ₹10/km", RiderEarningsCalculator.formatTripBreakdown(summary, AdminSettings(riderPerKmRate = 10.0)))
+        assertEquals(60.0, summary.totalEarning, 0.001)
+        assertEquals("5.5 km • ₹60 total", RiderEarningsCalculator.formatTripBreakdown(summary, AdminSettings(riderPerKmRate = 10.0)))
     }
+    @Test
+    fun `verified COD settlements reduce cash in hand and pending ones stay pending`() {
+        val settlements = listOf(
+            SettlementRecord(id = "s1", amount = 125.0, status = "VERIFIED"),
+            SettlementRecord(id = "s2", amount = 75.0, status = "APPROVED"), // legacy status
+            SettlementRecord(id = "s3", amount = 30.0, status = "PENDING"),
+            SettlementRecord(id = "s4", amount = 400.0, status = "REJECTED"),
+            SettlementRecord(id = "s5", amount = -5.0, status = "VERIFIED"),
+            SettlementRecord(id = "s6", amount = Double.NaN, status = "VERIFIED")
+        )
+
+        assertEquals(200.0, RiderEarningsCalculator.calculateVerifiedCodDeposits(settlements), 0.001)
+        assertEquals(30.0, RiderEarningsCalculator.calculatePendingCodSettlements(settlements), 0.001)
+    }
+
+    @Test
+    fun `rider estimate follows Worker started-kilometre minimum-pay formula`() {
+        val settings = AdminSettings(
+            riderBaseFee = 20.0,
+            riderMinTripEarning = 20.0,
+            riderBaseDistanceKm = 2.0,
+            riderPerKmRate = 6.0
+        )
+        val included = RiderEarningsCalculator.calculateOrderEarning(
+            OrderRecord(orderId = "included", distanceKm = 2.0), null, settings
+        )
+        val justOver = RiderEarningsCalculator.calculateOrderEarning(
+            OrderRecord(orderId = "over", distanceKm = 2.001), null, settings
+        )
+        val fourKm = RiderEarningsCalculator.calculateOrderEarning(
+            OrderRecord(orderId = "four", distanceKm = 4.0), null, settings
+        )
+
+        assertEquals(20.0, included.totalEarning, 0.001)
+        assertEquals(26.0, justOver.totalEarning, 0.001)
+        assertEquals(32.0, fourKm.totalEarning, 0.001)
+    }
+
 }

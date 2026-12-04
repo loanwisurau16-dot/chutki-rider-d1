@@ -28,9 +28,11 @@ jobs:
       - name: Verify canonical Customer Worker source mirror
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error --retry 3 --retry-all-errors \
-            https://raw.githubusercontent.com/loanwisurau16-dot/Chutki-User-v1/main/cloudflare-worker/src/index.js \
-            --output /tmp/canonical-worker.js
+          # Fetch the canonical Git commit directly. raw.githubusercontent.com may
+          # briefly serve stale cached content immediately after a source merge.
+          git fetch --no-tags --depth=1 \
+            https://github.com/loanwisurau16-dot/Chutki-User-v1.git main
+          git show FETCH_HEAD:cloudflare-worker/src/index.js > /tmp/canonical-worker.js
           if ! cmp -s cloudflare-backend/src/index.js /tmp/canonical-worker.js; then
             echo "Rider Worker mirror is out of sync with canonical Customer Worker source."
             diff -u cloudflare-backend/src/index.js /tmp/canonical-worker.js | head -120 || true
