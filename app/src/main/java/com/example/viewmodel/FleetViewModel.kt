@@ -1283,8 +1283,8 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             val pendingCodSettlement = state.riderSettlements.filter { it.status == "PENDING" }.sumOf { it.amount }
             val netCashInHand = (totalCodCollected - totalDeposited).coerceAtLeast(0.0)
             val totalPaidPayout = state.riderPayouts.filter { it.status == "PAID" }.sumOf { it.amount }
-            val pendingPayout = state.riderPayouts.filter { it.status == "PENDING" }.sumOf { it.amount }
-            val availablePayout = (totalRiderEarned - totalPaidPayout - pendingPayout).coerceAtLeast(0.0)
+            val pendingPayout = state.riderPayouts.filter { it.status == "PENDING" || it.status == "APPROVED" }.sumOf { it.amount }
+            val availablePayout = RiderEarningsCalculator.calculateAvailablePayoutBalance(totalRiderEarned, state.riderPayouts)
 
             _uiState.update {
                 it.copy(
