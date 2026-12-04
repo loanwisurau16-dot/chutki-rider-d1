@@ -72,7 +72,8 @@ jobs:
           requireCheck(singleStart >= 0 && singleEnd > singleStart, 'Legacy single-order completion route is missing');
           const single = source.slice(singleStart, singleEnd);
           requireCheck(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)'), 'Legacy completion must verify Customer PIN');
-          requireCheck(completion.includes('delivery_pin_attempts/') && completion.includes('DELIVERY_PIN_LOCKED') && completion.includes('lockedUntil') && completion.includes('delivery_otp_hash=NULL'), 'Server must rate-limit PIN guesses and invalidate successful PIN');
+          requireCheck(completion.includes('delivery_pin_attempts/') && completion.includes('o.batch_group_id||id') && completion.includes('DELIVERY_PIN_LOCKED') && completion.includes('lockedUntil') && completion.includes('delivery_otp_hash=NULL'), 'Multi-order route must rate-limit PIN guesses per checkout group and invalidate successful PIN');
+          requireCheck(single.includes('delivery_pin_attempts/') && single.includes('order.batch_group_id || orderId'), 'Legacy single-order route must share the checkout-group lockout');
           requireCheck(source.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Rider API alias must forward Customer PIN');
           requireCheck(source.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the Customer PIN');
           const checkoutStart = source.indexOf('if (action === "checkout")');
