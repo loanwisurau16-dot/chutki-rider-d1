@@ -13,6 +13,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.ceil
 
 class RiderEarningsCalculatorTest {
 
@@ -50,13 +51,16 @@ class RiderEarningsCalculatorTest {
         assertFalse(breakdown10.isLocked)
         assertNotNull(breakdown10.distanceKm)
         assertEquals(3.0, breakdown10.distanceKm!!, 0.05)
-        assertEquals(30.0, breakdown10.totalEarning, 0.5)
+        val startedExtraKm = ceil(
+            (breakdown10.distanceKm!! - settingsAt10.riderBaseDistanceKm).coerceAtLeast(0.0)
+        )
+        assertEquals(20.0 + startedExtraKm * 10.0, breakdown10.totalEarning, 0.001)
 
         // Admin increases per-km rate from ₹10 to ₹15 -> earning updates immediately
         val settingsAt15 = AdminSettings(riderPerKmRate = 15.0)
         val breakdown15 = RiderEarningsCalculator.calculateOrderEarning(order, gossaigaonStore, settingsAt15)
         assertTrue(breakdown15.isDistanceBased)
-        assertEquals(35.0, breakdown15.totalEarning, 0.8)
+        assertEquals(20.0 + startedExtraKm * 15.0, breakdown15.totalEarning, 0.001)
     }
 
     @Test
