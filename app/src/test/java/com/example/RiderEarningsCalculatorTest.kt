@@ -22,6 +22,17 @@ class RiderEarningsCalculatorTest {
     )
 
     @Test
+    fun `pending and approved payouts both reserve rider earnings until paid or rejected`() {
+        val payouts = listOf(
+            RiderPayoutRecord(id = "p1", amount = 200.0, status = "PENDING"),
+            RiderPayoutRecord(id = "p2", amount = 300.0, status = "APPROVED"),
+            RiderPayoutRecord(id = "p3", amount = 150.0, status = "PAID"),
+            RiderPayoutRecord(id = "p4", amount = 100.0, status = "REJECTED")
+        )
+        assertEquals(350.0, RiderEarningsCalculator.calculateAvailablePayoutBalance(1000.0, payouts), 0.001)
+    }
+
+    @Test
     fun `earning scales dynamically with store-to-customer distance and admin per-km rate`() {
         val order = OrderRecord(
             orderId = "ord_1",
