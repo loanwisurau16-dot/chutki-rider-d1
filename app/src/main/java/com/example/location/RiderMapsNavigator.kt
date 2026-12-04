@@ -43,6 +43,8 @@ data class MapsLaunchPlan(
 object RiderMapsNavigator {
 
     private const val FRESH_FIX_MAX_AGE_MS = 15_000L
+    private const val CURRENT_FIX_MAX_AGE_MS = 30_000L
+    private const val LAST_KNOWN_MAX_AGE_MS = 120_000L
     private const val HIGH_ACCURACY_TIMEOUT_MS = 3_500L
     private const val BALANCED_ACCURACY_TIMEOUT_MS = 2_000L
     private const val LAST_KNOWN_TIMEOUT_MS = 1_500L
@@ -62,6 +64,13 @@ object RiderMapsNavigator {
     }
 
     fun formatCoord(value: Double): String = String.format(Locale.US, "%.6f", value)
+
+    /** Reject cached GPS coordinates that are stale or timestamped in the future. */
+    internal fun isFreshLocationTimestamp(locationTimeMs: Long, nowMs: Long, maxAgeMs: Long): Boolean {
+        if (locationTimeMs <= 0L || maxAgeMs < 0L) return false
+        val ageMs = nowMs - locationTimeMs
+        return ageMs in 0L..maxAgeMs
+    }
 
     /**
      * Extracts `(lat, lng)` from common Google Maps or `geo:` URLs (e.g. `?q=26.4524,89.9723`,
@@ -309,7 +318,7 @@ object RiderMapsNavigator {
         val live = RiderLocationForegroundService.telemetry.value
 
         // Tier 1: Fresh foreground service GPS fix (<= 15 seconds old)
-        if (isValidCoord(live.lat, live.lng) && (now - live.lastFixAtMs) <= FRESH_FIX_MAX_AGE_MS) {
+        if (isValidCoord(live.lat, live.lng) && isFreshLocationTimestamp(live.lastFixAtMs, now, FRESH_FIX_MAX_AGE_MS)) {
             return live.lat to live.lng
         }
 
@@ -323,7 +332,9 @@ object RiderMapsNavigator {
                     fused.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, highAccuracyCts.token).awaitTask()
                 }.getOrNull()
             }
-            if (highAccuracyFix != null && isValidCoord(highAccuracyFix.latitude, highAccuracyFix.longitude)) {
+            if (highAccuracyFix != null && isValidCoord(highAccuracyFix.latitude, highAccuracyFix.longitude) &&
+                isFreshLocationTimestamp(highAccuracyFix.time, System.currentTimeMillis(), CURRENT_FIX_MAX_AGE_MS)
+            ) {
                 return highAccuracyFix.latitude to highAccuracyFix.longitude
             }
             highAccuracyCts.cancel()
@@ -335,7 +346,9 @@ object RiderMapsNavigator {
                     fused.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, balancedCts.token).awaitTask()
                 }.getOrNull()
             }
-            if (balancedFix != null && isValidCoord(balancedFix.latitude, balancedFix.longitude)) {
+            if (balancedFix != null && isValidCoord(balancedFix.latitude, balancedFix.longitude) &&
+                isFreshLocationTimestamp(balancedFix.time, System.currentTimeMillis(), CURRENT_FIX_MAX_AGE_MS)
+            ) {
                 return balancedFix.latitude to balancedFix.longitude
             }
             balancedCts.cancel()
@@ -344,26 +357,28 @@ object RiderMapsNavigator {
             val fusedLast: Location? = withTimeoutOrNull(LAST_KNOWN_TIMEOUT_MS) {
                 runCatching { fused.lastLocation.awaitTask() }.getOrNull()
             }
-            if (fusedLast != null && isValidCoord(fusedLast.latitude, fusedLast.longitude)) {
+            if (fusedLast != null && isValidCoord(fusedLast.latitude, fusedLast.longitude) &&
+                isFreshLocationTimestamp(fusedLast.time, System.currentTimeMillis(), LAST_KNOWN_MAX_AGE_MS)
+            ) {
                 return fusedLast.latitude to fusedLast.longitude
             }
 
             // Tier 5: Android LocationManager providers (GPS / NETWORK / PASSIVE)
-            val lmBest = getBestLocationManagerFix(context)
+            val lmBest = getBestLocationManagerFix(context, System.currentTimeMillis())
             if (lmBest != null && isValidCoord(lmBest.latitude, lmBest.longitude)) {
                 return lmBest.latitude to lmBest.longitude
             }
         }
 
         // Tier 6: Older foreground telemetry fix if any
-        if (isValidCoord(live.lat, live.lng)) {
+        if (isValidCoord(live.lat, live.lng) && isFreshLocationTimestamp(live.lastFixAtMs, now, LAST_KNOWN_MAX_AGE_MS)) {
             return live.lat to live.lng
         }
         return null to null
     }
 
     @SuppressLint("MissingPermission")
-    private fun getBestLocationManagerFix(context: Context): Location? {
+    private fun getBestLocationManagerFix(context: Context, nowMs: Long): Location? {
         val lm = runCatching {
             context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         }.getOrNull() ?: return null
@@ -378,6 +393,7 @@ object RiderMapsNavigator {
         for (provider in providers) {
             val loc = runCatching { lm.getLastKnownLocation(provider) }.getOrNull() ?: continue
             if (!isValidCoord(loc.latitude, loc.longitude)) continue
+            if (!isFreshLocationTimestamp(loc.time, nowMs, LAST_KNOWN_MAX_AGE_MS)) continue
             if (best == null || loc.time > best.time) {
                 best = loc
             }
