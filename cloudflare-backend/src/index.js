@@ -2818,13 +2818,6 @@ const a =
 const distanceKm = 6371 * 2 *
   Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 
-const minimumPaise =
-  earningSettings.rider_earning_minimum_paise ?? 2000;
-const includedKm =
-  earningSettings.rider_earning_included_km ?? 2;
-const extraPerKmPaise =
-  earningSettings.rider_earning_extra_per_km_paise ?? 600;
-
 const chargedDistanceKm = distanceKm * earningConfig.distanceRoadMultiplier;
 const extraKm = earningConfig.distanceEarningsEnabled
   ? Math.ceil(Math.max(0, chargedDistanceKm - earningConfig.includedKm))
@@ -2836,12 +2829,16 @@ const riderEarningPaise = earningConfig.minimumPaise + extraKm * earningConfig.e
     const update = await env.DB.prepare(`
       UPDATE orders
       SET status = 'delivered',
-          updated_at = ?
+          updated_at = ?,
+          distance_km = ?,
+          rider_earning_paise = ?
       WHERE id = ?
         AND rider_id = ?
         AND status = 'picked_up'
     `).bind(
       now,
+      chargedDistanceKm,
+      riderEarningPaise,
       orderId,
       authResult.user.id
     ).run();
