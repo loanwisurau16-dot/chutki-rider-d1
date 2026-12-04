@@ -89,7 +89,8 @@ const responseHeaders = {
   "Content-Type": "application/json",
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization"
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Cache-Control": "no-store, no-cache, must-revalidate, private"
 };
 
 function response(data, status = 200) {
@@ -290,11 +291,26 @@ export default {
     }
 
     if (url.pathname === "/api/health" && request.method === "GET") {
-      return response({
-        success: true,
-        service: "Chutki API",
-        status: "online"
-      });
+      const startedAt = Date.now();
+      try {
+        const dbHealth = await env.DB.prepare("SELECT 1 AS ok").first();
+        if (Number(dbHealth?.ok) !== 1) throw new Error("D1 health query returned an unexpected result");
+        return response({
+          success: true,
+          service: "Chutki API",
+          status: "online",
+          database: "connected",
+          databaseRoundTripMs: Math.max(0, Date.now() - startedAt)
+        });
+      } catch {
+        return response({
+          success: false,
+          service: "Chutki API",
+          status: "degraded",
+          database: "disconnected",
+          message: "Database health check failed"
+        }, 503);
+      }
     }
 
     if (url.pathname === "/api/db-test" && request.method === "GET") {
@@ -554,8 +570,8 @@ export default {
   });
  }
 
-    // PUBLIC CATALOG: read-only fallback for the Customer app when authenticated bootstrap is unavailable.
-    // Only approved, active stores and approved, available products are exposed.
+    // PUBLIC CATALOG: only admin-approved, active products from approved non-suspended stores.
+    // Catalog browsing is public; customer-specific profile, wallet and orders remain authenticated.
     if (url.pathname === "/api/catalog/public" && request.method === "GET") {
       try {
         const [storesQ, productsQ] = await Promise.all([
@@ -563,26 +579,11 @@ export default {
           env.DB.prepare("SELECT p.id,p.store_id,p.name,p.description,p.price_paise,p.mrp_paise,p.discount_percent,p.stock,p.image_key,p.category,p.search_keywords,p.available,p.admin_approved,CASE WHEN p.available=1 AND p.stock>0 THEN 1 ELSE 0 END AS in_stock FROM products p JOIN stores s ON s.id=p.store_id WHERE p.active=1 AND p.available=1 AND p.admin_approved=1 AND s.approved=1 AND s.suspended=0 AND lower(s.status) IN ('active','approved') ORDER BY p.name LIMIT 3000").all()
         ]);
         const stores = {}, menus = {};
-        for (const s of storesQ.results || []) {
-          stores[s.id] = {
-            storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
-            phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
-            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended
-          };
-        }
-        for (const p of productsQ.results || []) {
-          if (!menus[p.store_id]) menus[p.store_id] = {};
-          menus[p.store_id][p.id] = {
-            itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",
-            price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,
-            discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),
-            imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",
-            available:!!p.available,adminApproved:!!p.admin_approved,inStock:!!p.in_stock
-          };
-        }
+        for (const s of storesQ.results || []) stores[s.id] = { storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended };
+        for (const p of productsQ.results || []) { if(!menus[p.store_id]) menus[p.store_id]={}; menus[p.store_id][p.id]={itemId:p.id,storeId:p.store_id,name:p.name,description:p.description||"",price:Number(p.price_paise)/100,mrp:Number(p.mrp_paise)/100,discountPercent:Number(p.discount_percent||0),stockCount:Number(p.stock||0),imageUrl:p.image_key?(p.image_key.startsWith("http://")||p.image_key.startsWith("https://")?p.image_key:new URL(p.image_key.startsWith("/api/")?p.image_key:"/api/product-images/"+p.image_key,url.origin).toString()):"",category:p.category||"",searchKeywords:p.search_keywords||"",available:!!p.available,adminApproved:!!p.admin_approved,inStock:!!p.in_stock}; }
         return response({success:true,stores,menus});
       } catch (error) {
-        return response({success:false,message:"Could not load public catalog from shared D1"},500);
+        return response({success:false,message:"Could not load public catalog from D1"},500);
       }
     }
 
@@ -642,7 +643,7 @@ export default {
         const allowed=["name","phone","address","lat","lng","locationLink","favorites","favoriteStores"], patch={};
         for(const key of allowed) if(Object.prototype.hasOwnProperty.call(body,key)) patch[key]=body[key];
         if(patch.name!==undefined) patch.name=String(patch.name).trim().slice(0,100);
-        if(patch.phone!==undefined) patch.phone=String(patch.phone).replace(/\\D/g,"").slice(-10);
+        if(patch.phone!==undefined) patch.phone=String(patch.phone).replace(/\D/g,"").slice(-10);
         if(patch.address!==undefined) patch.address=String(patch.address).trim().slice(0,240);
         if(patch.lat!==undefined && patch.lat!==null && !Number.isFinite(Number(patch.lat))) return response({success:false,message:"Invalid latitude"},400);
         if(patch.lng!==undefined && patch.lng!==null && !Number.isFinite(Number(patch.lng))) return response({success:false,message:"Invalid longitude"},400);
@@ -686,14 +687,23 @@ export default {
       const parseSetting = value => {
         try { return JSON.parse(value); } catch { return value; }
       };
+      let actionStage = "action-dispatch";
       try {
         if (action === "checkout") {
+          actionStage = "checkout:load-customer";
           const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
           if(!customer || customer.status!=="active") return response({success:false,message:"Customer account is restricted"},403);
-          const address=String(body.address||"").trim().slice(0,240);
-          const phone=String(body.phone||"").replace(/\\D/g,"").slice(-10);
+          actionStage = "checkout:load-profile";
+          const savedProfile = await getProfile();
+          // Explicit checkout fields always win. Legacy sessions can fall back to
+          // saved profile contact details only when the request omits a field.
+          const addressSource = String(body.address||"").trim() ? body.address : savedProfile.address;
+          const phoneSource = String(body.phone||"").trim() ? body.phone : (customer.phone || savedProfile.phone);
+          const address=String(addressSource||"").trim().slice(0,240);
+          const phone=String(phoneSource||"").replace(/\D/g,"").slice(-10);
           const mode=String(body.paymentMode||"").toUpperCase();
-          if(address.length<6 || !/^\\d{10}$/.test(phone)) return response({success:false,message:"Valid delivery address and 10-digit phone are required"},400);
+          if(address.length<6) return response({success:false,field:"address",message:"Delivery address is required. Enter house/road and locality."},400);
+          if(!/^[6-9]\d{9}$/.test(phone)) return response({success:false,field:"phone",message:"Enter a valid 10-digit Indian mobile number."},400);
           if(!["COD","UPI","WALLET"].includes(mode)) return response({success:false,message:"Selected payment method is not available for Cloudflare checkout yet"},400);
           const rawItems=Array.isArray(body.items)?body.items:[];
           if(rawItems.length<1||rawItems.length>20) return response({success:false,message:"Cart is empty or too large"},400);
@@ -706,6 +716,7 @@ export default {
             const key=storeId+"::"+productId;
             qtyByProduct.set(key,(qtyByProduct.get(key)||0)+qty);
           }
+          actionStage = "checkout:validate-products";
           const products=[];
           for(const [key,qty] of qtyByProduct) {
             const [storeId,productId]=key.split("::");
@@ -719,18 +730,20 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
+          actionStage = "checkout:load-settings";
           const [settingRows, publicSettings]=await Promise.all([
             env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
             getPublicSettings()
           ]);
           const settings={};
-          for(const row of settingRows.results||[]) settings[row.key]=parseSetting(row.value);
+          for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
           Object.assign(settings, publicSettings);
+          actionStage = "checkout:calculate-total";
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
-          const profileRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
-          const customerProfile=profileRow?.value_json?JSON.parse(profileRow.value_json):{};
+          const customerProfile=savedProfile;
           const plusActive=Number(customerProfile.plusActiveUntil||0)>Date.now();
-          const deliveryFee= (plusActive || subtotal>=Number(settings.freeDeliveryAbove||299))?0:Math.round(Number(settings.deliveryCharge??25)*100);
+          const freeDeliveryThresholdPaise=Math.round(Number(settings.freeDeliveryAbove??299)*100);
+          const deliveryFee= (plusActive || subtotal>=freeDeliveryThresholdPaise)?0:Math.round(Number(settings.deliveryCharge??25)*100);
           const handlingFee=Math.round(Number(settings.handlingFee||0)*100);
           const tip=Math.round(Number(body.riderTip||0)*100);
           if(!Number.isInteger(tip)||tip<0||tip>50000) return response({success:false,message:"Invalid rider tip"},400);
@@ -783,8 +796,13 @@ export default {
             const orderId=crypto.randomUUID();
             orderRows.push({id:orderId,storeId:group.storeId,items:group.items,subtotal:group.subtotal,delivery:fee,total:groupTotal,tip:groupTip,handling,couponDiscount:discount});
           }
+          actionStage = "checkout:build-order-batch";
           const statements=[];
           const checkoutRequestId=crypto.randomUUID();
+          // Persist verified checkout contact details for the customer's next order.
+          const checkoutProfile = {...savedProfile,address,phone};
+          statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(checkoutProfile),uid,nowIso,nowIso));
+          statements.push(env.DB.prepare("UPDATE users SET phone=? WHERE id=? AND role='customer'").bind(phone,uid));
           statements.push(env.DB.prepare("INSERT INTO customer_checkout_requests(id,customer_id,idempotency_key,payment_method,transaction_id,total_paise,created_at,cashback_paise) VALUES(?,?,?,?,?,?,?,?)").bind(checkoutRequestId,uid,idempotencyKey,mode.toLowerCase(),mode==="UPI"?utr:"",total,nowIso,cashback));
           if(mode==="WALLET") {
             const wallet=await env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first();
@@ -801,8 +819,8 @@ export default {
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("used_utr/"+utr,JSON.stringify({customerId:uid,createdAt:nowIso}),uid,nowIso,nowIso));
           for(const [orderIndex,order] of orderRows.entries()) {
             const orderUtr=mode==="UPI" && orderIndex===0 ? utr : "";
-            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,order_notes,checkout_request_id,batch_group_id) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,String(body.deliverySlot||"EXPRESS_15").slice(0,60),checkoutRequestId,groupId));
+            statements.push(env.DB.prepare("INSERT INTO orders(id,customer_id,store_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,delivery_latitude,delivery_longitude,delivery_otp_hash,delivery_otp_expires_at,transaction_id,payment_reference,checkout_request_id,batch_group_id,customer_address,customer_phone,delivery_slot,discount_paise,handling_fee_paise,rider_tip_paise,coupon_code) VALUES(?,?,?,'placed',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+              .bind(order.id,uid,order.storeId,order.subtotal,order.delivery,order.total,mode==="UPI"?"pending_verification":mode==="WALLET"?"verified":"cod",mode,body.lat??null,body.lng??null,deliveryOtpHash,deliveryOtpExpires,orderUtr,orderUtr,checkoutRequestId,groupId,address,phone,String(body.deliverySlot||"EXPRESS_15").slice(0,60),order.couponDiscount,order.handling,order.tip,submittedCoupon));
             for(const item of order.items) statements.push(env.DB.prepare("INSERT INTO order_items(id,order_id,product_id,product_name,quantity,unit_price_paise) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),order.id,item.id,item.name,item.qty,item.price_paise));
             statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("order_meta/"+order.id,JSON.stringify({batchGroupId:groupId,address,phone,locationLink:String(body.locationLink||""),deliveryOtp,riderTipPaise:order.tip,handlingFeePaise:order.handling,couponDiscountPaise:order.couponDiscount,createdAt:nowMs}),uid,nowIso,nowIso));
             statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note) VALUES(?,?,?,NULL,'placed','Customer checkout')").bind(crypto.randomUUID(),order.id,uid));
@@ -813,7 +831,9 @@ export default {
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
           if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+          actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
+          actionStage = "checkout:post-commit";
           if(cashback>0) {
             const refreshed=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
             const profile=refreshed?.value_json?JSON.parse(refreshed.value_json):{};
@@ -887,6 +907,7 @@ export default {
           const maxDeposit=Math.round(Number(publicSettings.maxCustomerDeposit ?? (maxRow ? parseSetting(maxRow.value) : 5000))*100);
           const utr=String(body.utr||"").replace(/\s/g,"").toUpperCase();
           if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(minDeposit)||!Number.isSafeInteger(maxDeposit)||minDeposit<=0||maxDeposit<minDeposit||amount<minDeposit||amount>maxDeposit||!/^\d{12}$/.test(utr)) return response({success:false,message:"Deposit amount must be within Admin's configured limits and a valid 12-digit UTR is required"},400);
+          const profile=await getProfile();
           const prior=await env.DB.prepare("SELECT path FROM admin_documents WHERE path=?").bind("used_utr/"+utr).first();
           if(prior) return response({success:false,message:"This UTR has already been submitted"},409);
           const screenshot=String(body.screenshot||"");
@@ -977,7 +998,24 @@ export default {
 
         return response({success:false,message:"Unsupported customer action"},400);
       } catch (error) {
-        return response({success:false,message:"Customer action failed. No success was reported."},500);
+        const diagnosticId = crypto.randomUUID();
+        const errorName = String(error?.name || "Error");
+        const errorMessage = String(error?.message || error || "Unknown error").slice(0, 700);
+        console.error("customer_action_failed", {
+          diagnosticId,
+          action,
+          stage: actionStage,
+          uid,
+          errorName,
+          errorMessage,
+          stack: String(error?.stack || "").slice(0, 1800)
+        });
+        return response({
+          success:false,
+          message:"Customer action failed at "+actionStage+". "+errorMessage,
+          diagnosticId,
+          stage: actionStage
+        },500);
       }
     }
 
@@ -1768,75 +1806,122 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
   }
 }
 
-// STORE PRODUCT IMAGES: compressed image bytes live in D1, not in product text rows.
-const imageMatch = url.pathname.match(/^\/api\/images\/([0-9a-f-]{36})$/i);
+// STORE: PRODUCT IMAGE UPLOAD + PUBLIC DELIVERY (D1-only; no R2 binding required)
 if (url.pathname === "/api/store/images" && request.method === "POST") {
   const authResult = await getAuthUser(request, env);
   if (authResult.error) return authResult.error;
   const roleError = checkRole(authResult.user, ["store"]);
   if (roleError) return roleError;
   try {
-    const store = await env.DB.prepare("SELECT id FROM stores WHERE owner_id = ? AND status = 'active' LIMIT 1").bind(authResult.user.id).first();
-    if (!store) return response({ success: false, message: "Active store not found" }, 403);
+    const store = await env.DB.prepare(
+      "SELECT id FROM stores WHERE owner_id = ? AND status = 'active' AND approved = 1 AND suspended = 0 LIMIT 1"
+    ).bind(authResult.user.id).first();
+    if (!store) return response({ success: false, message: "Approved active Store not found" }, 403);
+
+    // Create the image table lazily so deployment needs no destructive migration.
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS product_images (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        data BLOB NOT NULL,
+        byte_length INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `).run();
+
     const body = await request.json();
     const dataUrl = String(body.data_url || "");
-    const match = dataUrl.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/i);
-    if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP image data is accepted" }, 400);
-    const binary = atob(match[2]);
-    if (binary.length < 1 || binary.length > 1400000) return response({ success: false, message: "Compressed image must be under 1.4 MB. Select a smaller photo." }, 413);
-    const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
+    const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/i);
+    if (!match) return response({ success: false, message: "Only JPEG, PNG or WebP product images are supported" }, 400);
+
+    const mime = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
+    const encoded = match[2];
+    // D1-only storage: keep each image comfortably below the per-row limit.
+    if (encoded.length > 700000) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
+    const binary = atob(encoded);
+    if (!binary.length || binary.length > 524288) return response({ success: false, message: "Compressed product image must be 512 KB or smaller" }, 413);
+    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+    const extension = mime === "jpeg" ? "jpg" : mime;
     const imageId = crypto.randomUUID();
-    await env.DB.prepare("CREATE TABLE IF NOT EXISTS product_images (id TEXT PRIMARY KEY, store_id TEXT NOT NULL, owner_id TEXT NOT NULL, content_type TEXT NOT NULL, data BLOB NOT NULL, byte_length INTEGER NOT NULL, created_at TEXT NOT NULL)").run();
-    await env.DB.prepare("INSERT INTO product_images (id,store_id,owner_id,content_type,data,byte_length,created_at) VALUES (?,?,?,?,?,?,?)")
-      .bind(imageId, store.id, authResult.user.id, match[1].toLowerCase(), bytes, bytes.length, new Date().toISOString()).run();
-    return response({ success: true, image_url: new URL("/api/images/" + imageId, url.origin).toString(), image_id: imageId, byte_length: bytes.length }, 201);
+    const key = "products/" + String(store.id) + "/" + imageId + "." + extension;
+
+    await env.DB.prepare(
+      "INSERT INTO product_images (id, store_id, owner_id, content_type, data, byte_length, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(imageId, String(store.id), String(authResult.user.id), "image/" + mime, bytes, bytes.byteLength, new Date().toISOString()).run();
+
+    return response({
+      success: true,
+      image_key: key,
+      image_url: new URL("/api/product-images/" + key, url.origin).toString()
+    }, 201);
   } catch (error) {
-    return response({ success: false, message: "Could not save image to D1" }, 500);
+    return response({ success: false, message: "Product image upload failed" }, 500);
   }
 }
-if (imageMatch && (request.method === "GET" || request.method === "HEAD")) {
+
+// Backward compatibility for product image URLs saved before the D1 image route was standardized.
+// Older products already store /api/images/{imageId}; keep those URLs working without rewriting product rows.
+if (url.pathname.startsWith("/api/images/") && request.method === "GET") {
+  const legacyId = url.pathname.slice("/api/images/".length);
+  if (!/^[A-Fa-f0-9-]{36}$/.test(legacyId)) {
+    return new Response("Invalid image id", { status: 400 });
+  }
   try {
-    const row = await env.DB.prepare("SELECT content_type,data,byte_length FROM product_images WHERE id = ? LIMIT 1").bind(imageMatch[1]).first();
-    if (!row || row.data == null) {
-      return new Response("Image not found", {
-        status: 404,
-        headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
-      });
-    }
-
-    // D1 BLOB values may be exposed as ArrayBuffer or a typed-array view.
-    // Normalize explicitly before constructing the binary HTTP response.
-    let imageBytes;
-    if (row.data instanceof ArrayBuffer) {
-      imageBytes = new Uint8Array(row.data);
-    } else if (ArrayBuffer.isView(row.data)) {
-      imageBytes = new Uint8Array(row.data.buffer, row.data.byteOffset, row.data.byteLength);
-    } else if (typeof row.data === "string") {
-      const binary = atob(row.data);
-      imageBytes = Uint8Array.from(binary, ch => ch.charCodeAt(0));
-    } else {
-      throw new Error("Unsupported D1 image BLOB type");
-    }
-
-    if (!imageBytes.byteLength) throw new Error("Empty image BLOB");
-    const contentType = /^image\/(jpeg|png|webp)$/i.test(String(row.content_type || ""))
-      ? String(row.content_type).toLowerCase()
-      : "application/octet-stream";
-    const headers = new Headers({
-      "Content-Type": contentType,
-      "Content-Length": String(imageBytes.byteLength),
-      "Cache-Control": "public, max-age=300",
-      "Access-Control-Allow-Origin": "*",
-      "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-      "X-Content-Type-Options": "nosniff",
-      "Content-Disposition": "inline"
-    });
-    return new Response(request.method === "HEAD" ? null : imageBytes, { status: 200, headers });
+    const row = await env.DB.prepare(
+      "SELECT content_type, data, byte_length FROM product_images WHERE id = ? LIMIT 1"
+    ).bind(legacyId).first();
+    if (!row || !row.data) return new Response("Image not found", { status: 404 });
+    const bytes = row.data instanceof ArrayBuffer
+      ? new Uint8Array(row.data)
+      : new Uint8Array(row.data);
+    const headers = new Headers();
+    headers.set("Content-Type", row.content_type || "application/octet-stream");
+    headers.set("Content-Length", String(bytes.byteLength));
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Access-Control-Allow-Origin", "*");
+    return new Response(bytes, { status: 200, headers });
   } catch (error) {
-    return new Response("Image delivery failed", {
-      status: 500,
-      headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": "no-store" }
-    });
+    return new Response("Image delivery failed", { status: 500 });
+  }
+}
+
+if (url.pathname.startsWith("/api/product-images/") && request.method === "GET") {
+  const key = url.pathname.slice("/api/product-images/".length);
+  const keyMatch = key.match(/^products\/([A-Za-z0-9_-]+)\/([A-Fa-f0-9-]+)\.(jpg|png|webp)$/i);
+  if (!keyMatch || key.includes("..")) {
+    return new Response("Invalid image key", { status: 400 });
+  }
+  try {
+    await env.DB.prepare(`
+      CREATE TABLE IF NOT EXISTS product_images (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        content_type TEXT NOT NULL,
+        data BLOB NOT NULL,
+        byte_length INTEGER NOT NULL,
+        created_at TEXT NOT NULL
+      )
+    `).run();
+    const row = await env.DB.prepare(
+      "SELECT content_type, data, byte_length FROM product_images WHERE id = ? AND store_id = ? LIMIT 1"
+    ).bind(keyMatch[2], keyMatch[1]).first();
+    if (!row || !row.data) return new Response("Image not found", { status: 404 });
+    const bytes = row.data instanceof ArrayBuffer
+      ? new Uint8Array(row.data)
+      : new Uint8Array(row.data);
+    const headers = new Headers();
+    headers.set("Content-Type", row.content_type || "application/octet-stream");
+    headers.set("Content-Length", String(bytes.byteLength));
+    headers.set("Cache-Control", "public, max-age=31536000, immutable");
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Access-Control-Allow-Origin", "*");
+    return new Response(bytes, { status: 200, headers });
+  } catch (error) {
+    return new Response("Image delivery failed", { status: 500 });
   }
 }
 
@@ -1871,7 +1956,8 @@ if (
       const result = await env.DB.prepare(`
         SELECT id, name, description, price_paise, mrp_paise, discount_percent,
                category, search_keywords, stock, image_key, active, available,
-               admin_approved, approval_status, rejection_reason, created_at, updated_at
+               admin_approved, approval_status, rejection_reason, created_at, updated_at,
+               CASE WHEN available=1 AND stock>0 THEN 1 ELSE 0 END AS in_stock
         FROM products
         WHERE store_id = ? AND active = 1
         ORDER BY created_at DESC
@@ -1955,7 +2041,10 @@ if (
       const category = String(body.category || "").trim().slice(0, 100);
       const searchKeywords = String(body.search_keywords || "").trim().slice(0, 500);
       const discountPercent = Number(body.discount_percent || 0);
-      const available = body.available === false || body.available === 0 ? 0 : 1;
+      const hasAvailability = Object.prototype.hasOwnProperty.call(body, "available") && body.available !== null;
+      // Stock-only edits must not silently re-enable a product that the store paused.
+      const available = !hasAvailability ? null :
+        (body.available === false || body.available === 0 || String(body.available).toLowerCase() === "false" ? 0 : 1);
 
       if (
         !name || name.length > 150 ||
@@ -1976,7 +2065,7 @@ if (
         UPDATE products
         SET name = ?, description = ?, price_paise = ?, mrp_paise = ?,
             discount_percent = ?, category = ?, search_keywords = ?,
-            stock = ?, image_key = ?, available = ?, updated_at = ?
+            stock = ?, image_key = ?, available = COALESCE(?, available), updated_at = ?
         WHERE id = ? AND store_id = ? AND active = 1
       `).bind(
         name, description, Math.round(price * 100), Math.round(mrp * 100),
