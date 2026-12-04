@@ -1733,16 +1733,21 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }.onFailure { err ->
                     _uiState.update { it.copy(isModalBusy = false) }
-                    guard.fails += 1
-                    trip.orders.forEach { order ->
-                        repo.logSecurityEvent(uid, order.orderId, "DELIVERY_OTP_REJECTED", "Server rejected delivery PIN attempt #${guard.fails}", "BLOCKED")
-                    }
-                    if (guard.fails >= 3) {
-                        guard.lockedUntilMs = System.currentTimeMillis() + 60_000L
-                        guard.fails = 0
-                        showToast("3 rejected PIN attempts. Wait 60 seconds.", ToastType.DANGER)
+                    val message = err.message ?: "Unknown error"
+                    if (message.contains("Incorrect Customer delivery PIN", ignoreCase = true)) {
+                        guard.fails += 1
+                        trip.orders.forEach { order ->
+                            repo.logSecurityEvent(uid, order.orderId, "DELIVERY_OTP_REJECTED", "Server rejected delivery PIN attempt #${guard.fails}", "BLOCKED")
+                        }
+                        if (guard.fails >= 3) {
+                            guard.lockedUntilMs = System.currentTimeMillis() + 60_000L
+                            guard.fails = 0
+                            showToast("3 rejected PIN attempts. Wait 60 seconds.", ToastType.DANGER)
+                        } else {
+                            showToast("Wrong Customer PIN. ${3 - guard.fails} attempts left.", ToastType.DANGER)
+                        }
                     } else {
-                        showToast("Delivery PIN verification failed: ${err.message}", ToastType.DANGER)
+                        showToast("Error completing trip: $message", ToastType.DANGER)
                     }
                 }
         }
