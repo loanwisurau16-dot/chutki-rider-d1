@@ -125,6 +125,13 @@ jobs:
           requireCheck(!riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$cleanPin")') && !riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$codeOnly")'), 'Rider app must not compare incompatible local PIN hashes');
           requireCheck(riderVm.includes('A standalone Delivery PIN does not contain an order ID'), 'Standalone Customer QR must defer PIN verification to Worker');
           requireCheck(riderRepo.includes('.put("deliveryPin", deliveryPin)'), 'Rider repository must send deliveryPin to Worker');
+          const logoutStart = source.indexOf('if (url.pathname === "/api/auth/logout" && request.method === "POST")');
+          const catalogStart = source.indexOf('// PUBLIC CATALOG:', logoutStart);
+          const logout = source.slice(logoutStart, catalogStart);
+          requireCheck(logoutStart >= 0 && catalogStart > logoutStart, 'Authenticated logout route is missing');
+          requireCheck(logout.includes('getAuthUser(request, env)'), 'Logout must authenticate current JWT');
+          requireCheck(logout.includes('token_version=COALESCE(token_version,0)+1'), 'Logout must revoke existing JWTs server-side');
+          requireCheck(logout.includes('authResult.user.id'), 'Logout must revoke only the authenticated user account');
           const adminOrdersStart = source.indexOf('if (url.pathname === "/api/admin/orders" && request.method === "GET")');
           const adminStoresStart = source.indexOf('// ADMIN: LIST STORES (read-only)', adminOrdersStart);
           const adminOrders = source.slice(adminOrdersStart, adminStoresStart);
