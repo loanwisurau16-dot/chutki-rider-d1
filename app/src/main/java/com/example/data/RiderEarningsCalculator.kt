@@ -2,6 +2,7 @@ package com.example.data
 
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.round
 
@@ -18,6 +19,21 @@ object RiderEarningsCalculator {
         return round2((safeEarned - reserved).coerceAtLeast(0.0))
     }
 
+    /** Backend marks verified COD remittances as VERIFIED; APPROVED is retained for legacy rows. */
+    fun calculateVerifiedCodDeposits(settlements: List<SettlementRecord>): Double =
+        round2(
+            settlements.asSequence()
+                .filter { it.status.equals("VERIFIED", true) || it.status.equals("APPROVED", true) }
+                .sumOf { it.amount.takeIf { amount -> amount.isFinite() && amount > 0.0 } ?: 0.0 }
+        )
+
+    fun calculatePendingCodSettlements(settlements: List<SettlementRecord>): Double =
+        round2(
+            settlements.asSequence()
+                .filter { it.status.equals("PENDING", true) }
+                .sumOf { it.amount.takeIf { amount -> amount.isFinite() && amount > 0.0 } ?: 0.0 }
+        )
+
     fun resolveOrderDistanceKm(
         order: OrderRecord,
         store: StoreInfo?,
@@ -25,7 +41,8 @@ object RiderEarningsCalculator {
     ): Double? {
         val explicit = order.distanceKm
         if (explicit != null && explicit.isFinite() && explicit > 0.0) {
-            return round2(explicit)
+            // Keep full precision: the Worker rounds extra distance UP to a started kilometre.
+            return explicit
         }
         val rawDist = SecurityUtils.calculateDistanceKm(
             store?.lat,
@@ -34,8 +51,8 @@ object RiderEarningsCalculator {
             order.customerLng
         ) ?: return null
         if (!rawDist.isFinite() || rawDist <= 0.0) return null
-        val multiplier = settings.distanceRoadMultiplier.coerceIn(1.0, 2.5)
-        return round2(rawDist * multiplier)
+        val multiplier = settings.distanceRoadMultiplier.coerceIn(0.1, 5.0)
+        return rawDist * multiplier
     }
 
     fun calculateOrderEarning(
@@ -45,42 +62,53 @@ object RiderEarningsCalculator {
     ): OrderEarningBreakdown {
         val distanceKm = resolveOrderDistanceKm(order, store, settings)
 
-        // Preserve locked earning on already-delivered orders (or explicit Admin override)
+        // The Worker is authoritative: minimum pay covers the included distance, then
+        // every started extra kilometre is paid at the Admin-configured rate.
+        val minimumPay = settings.riderMinTripEarning
+            .takeIf { it.isFinite() && it > 0.0 }
+            ?: settings.riderBaseFee.takeIf { it.isFinite() && it > 0.0 }
+            ?: 20.0
+        val perKmRate = settings.riderPerKmRate.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val includedKm = settings.riderBaseDistanceKm.takeIf { it.isFinite() && it >= 0.0 } ?: 2.0
+
+        // Preserve the amount written by the Worker for completed orders; Admin changes
+        // to future rates must not rewrite a rider's historical earnings.
         val lockedEarning = order.riderEarning
         if (lockedEarning != null && lockedEarning.isFinite() && lockedEarning > 0.0) {
-            val rate = order.riderPerKmRate?.takeIf { it.isFinite() && it >= 0.0 } ?: settings.riderPerKmRate
+            val lockedRate = order.riderPerKmRate?.takeIf { it.isFinite() && it >= 0.0 } ?: perKmRate
             return OrderEarningBreakdown(
                 distanceKm = distanceKm,
-                perKmRate = rate,
-                baseFee = settings.riderDistanceBasePay,
+                perKmRate = lockedRate,
+                baseFee = minimumPay,
                 totalEarning = round2(lockedEarning),
-                isDistanceBased = distanceKm != null && rate > 0.0,
+                isDistanceBased = distanceKm != null && lockedRate > 0.0,
                 isLocked = true
             )
         }
 
-        // Dynamic distance-based calculation controlled by Admin's per-km rate
-        if (settings.distanceEarningsEnabled && settings.riderPerKmRate > 0.0 && distanceKm != null) {
-            val billableKm = (distanceKm - settings.riderBaseDistanceKm.coerceAtLeast(0.0)).coerceAtLeast(0.0)
-            val basePay = settings.riderDistanceBasePay.coerceAtLeast(0.0)
-            val raw = basePay + (billableKm * settings.riderPerKmRate)
-            val minFloor = settings.riderMinTripEarning.coerceAtLeast(0.0)
-            val finalEarning = round2(max(raw, minFloor))
+        if (distanceKm != null) {
+            val extraKm = if (settings.distanceEarningsEnabled && perKmRate > 0.0) {
+                ceil((distanceKm - includedKm).coerceAtLeast(0.0))
+            } else {
+                0.0
+            }
+            val finalEarning = round2(minimumPay + extraKm * perKmRate)
             return OrderEarningBreakdown(
                 distanceKm = distanceKm,
-                perKmRate = settings.riderPerKmRate,
-                baseFee = basePay,
+                perKmRate = perKmRate,
+                baseFee = minimumPay,
                 totalEarning = finalEarning,
-                isDistanceBased = true,
+                isDistanceBased = settings.distanceEarningsEnabled && perKmRate > 0.0,
                 isLocked = false
             )
         }
 
-        // Fallback when GPS coordinates / distance are unavailable or per-km mode is disabled
-        val fallback = order.deliveryCharge?.takeIf { it.isFinite() && it > 0.0 } ?: settings.riderBaseFee
+        // Before coordinates are available this is only a UI estimate. The Worker rejects
+        // delivery completion when required store/customer coordinates are missing.
+        val fallback = order.deliveryCharge?.takeIf { it.isFinite() && it > 0.0 } ?: minimumPay
         return OrderEarningBreakdown(
-            distanceKm = distanceKm,
-            perKmRate = settings.riderPerKmRate,
+            distanceKm = null,
+            perKmRate = perKmRate,
             baseFee = fallback,
             totalEarning = round2(fallback),
             isDistanceBased = false,
@@ -141,34 +169,21 @@ object RiderEarningsCalculator {
         String.format(Locale.US, "%.1f km", distanceKm)
 
     fun formatRateBadge(settings: AdminSettings): String {
+        val minimumPay = settings.riderMinTripEarning
+            .takeIf { it.isFinite() && it > 0.0 }
+            ?: settings.riderBaseFee.takeIf { it.isFinite() && it > 0.0 }
+            ?: 20.0
         if (!settings.distanceEarningsEnabled || settings.riderPerKmRate <= 0.0) {
-            return "${formatRupees(settings.riderBaseFee)} flat/order"
+            return "${formatRupees(minimumPay)} flat/order"
         }
-        val rateText = "${formatRupees(settings.riderPerKmRate)}/km"
-        val basePay = settings.riderDistanceBasePay
-        val minFloor = settings.riderMinTripEarning
-        return when {
-            basePay > 0.0 && settings.riderBaseDistanceKm > 0.0 ->
-                "${formatRupees(basePay)} (${formatKm(settings.riderBaseDistanceKm)}) + $rateText"
-            basePay > 0.0 ->
-                "${formatRupees(basePay)} base + $rateText"
-            minFloor > 0.0 ->
-                "$rateText (min ${formatRupees(minFloor)})"
-            else -> rateText
-        }
+        val includedKm = settings.riderBaseDistanceKm.takeIf { it.isFinite() && it >= 0.0 } ?: 2.0
+        return "${formatRupees(minimumPay)} min • ${formatKm(includedKm)} included + ${formatRupees(settings.riderPerKmRate)}/started km"
     }
 
     fun formatTripBreakdown(summary: TripEarningSummary, settings: AdminSettings): String {
         val dist = summary.totalDistanceKm
-        return if (summary.isDistanceBased && dist != null) {
-            val rateStr = "${formatRupees(summary.effectivePerKmRate)}/km"
-            if (!summary.isLocked && settings.riderDistanceBasePay > 0.0) {
-                "${formatKm(dist)} • ${formatRupees(settings.riderDistanceBasePay)} + $rateStr"
-            } else {
-                "${formatKm(dist)} × $rateStr"
-            }
-        } else if (dist != null) {
-            "${formatKm(dist)} • Base fee"
+        return if (dist != null) {
+            "${formatKm(dist)} • ${formatRupees(summary.totalEarning)} total"
         } else {
             "Base fee (no GPS pin)"
         }
