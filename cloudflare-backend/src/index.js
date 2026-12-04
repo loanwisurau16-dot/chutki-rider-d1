@@ -594,7 +594,7 @@ export default {
       if (roleError) return roleError;
       const uid = authResult.user.id;
       try {
-        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, ridersQ, feedbackQ, orderMetaQ] = await Promise.all([
+        const [user, profileRow, wallet, txs, storesQ, productsQ, ordersQ, itemsQ, settingsQ, publicSettingsRow, ridersQ, feedbackQ, orderMetaQ] = await Promise.all([
           env.DB.prepare("SELECT id,email,name,phone,status,current_latitude,current_longitude,restriction_reason,restriction_note,restriction_expires_at FROM users WHERE id=? AND role='customer'").bind(uid).first(),
           env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first(),
           env.DB.prepare("SELECT balance_paise FROM wallet_accounts WHERE customer_id=?").bind(uid).first(),
@@ -604,6 +604,7 @@ export default {
           env.DB.prepare("SELECT id,store_id,rider_id,status,subtotal_paise,delivery_fee_paise,total_paise,payment_status,payment_method,created_at,updated_at,delivery_latitude,delivery_longitude,transaction_id,payment_reference,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE customer_id=? ORDER BY created_at DESC LIMIT 200").bind(uid).all(),
           env.DB.prepare("SELECT oi.order_id,oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.customer_id=? ORDER BY o.created_at DESC LIMIT 2000").bind(uid).all(),
           env.DB.prepare("SELECT key,value FROM app_settings ORDER BY key LIMIT 300").all(),
+          env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first(),
           env.DB.prepare("SELECT u.id,u.name,u.phone,u.current_latitude,u.current_longitude,r.vehicle_type,r.approved,r.online,r.suspended,r.rating_avg,r.rating_count FROM users u JOIN rider_profiles r ON r.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND r.approved=1 AND r.suspended=0").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'feedbacks/%' ORDER BY updated_at DESC LIMIT 300").all(),
           env.DB.prepare("SELECT path,value_json FROM admin_documents WHERE path LIKE 'order_meta/%' ORDER BY updated_at DESC LIMIT 1000").all()
@@ -673,6 +674,18 @@ export default {
       const saveProfile = async (profile) => env.DB.prepare(
         "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at"
       ).bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now).run();
+      const getPublicSettings = async () => {
+        const row = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path='publicSettings' LIMIT 1").first();
+        try {
+          const value = row?.value_json ? JSON.parse(row.value_json) : {};
+          return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+        } catch {
+          return {};
+        }
+      };
+      const parseSetting = value => {
+        try { return JSON.parse(value); } catch { return value; }
+      };
       try {
         if (action === "checkout") {
           const customer = await env.DB.prepare("SELECT id,status,phone,name FROM users WHERE id=? AND role='customer'").bind(uid).first();
@@ -706,9 +719,13 @@ export default {
             const group=groups.get(p.store_id)||{storeId:p.store_id,items:[],subtotal:0};
             group.items.push(p); group.subtotal+=Number(p.price_paise)*p.qty; groups.set(p.store_id,group);
           }
-          const settingRows=await env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all();
+          const [settingRows, publicSettings]=await Promise.all([
+            env.DB.prepare("SELECT key,value FROM app_settings WHERE key IN ('deliveryCharge','freeDeliveryAbove','handlingFee','minOrderAmount','allowCod','allowUpi','allowWalletPayment','allowCoupons','activeCouponCode','activeCouponDiscount','couponMinOrder','allowChutkiPlus','allowCashback','cashbackPercent','minOrderAmount','codMaxOrderAmount','maxActiveOrdersPerUser','blockCodForFlaggedUsers','spamAutoBlockThreshold')").all(),
+            getPublicSettings()
+          ]);
           const settings={};
-          for(const row of settingRows.results||[]) { try { settings[row.key]=JSON.parse(row.value); } catch { settings[row.key]=row.value; } }
+          for(const row of settingRows.results||[]) settings[row.key]=parseSetting(row.value);
+          Object.assign(settings, publicSettings);
           const subtotal=products.reduce((sum,p)=>sum+Number(p.price_paise)*p.qty,0);
           const profileRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=?").bind("customer/"+uid+"/profile").first();
           const customerProfile=profileRow?.value_json?JSON.parse(profileRow.value_json):{};
@@ -834,32 +851,41 @@ export default {
         }
 
         if (action === "activate_plus") {
-          const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowChutkiPlus'").first();
-          try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Chutki Plus is disabled by Admin"},403); } catch {}
-          const amount=Math.round(Number(body.amount||0)*100);
-          const days=Math.max(1,Math.min(365,Number(body.days||30)));
-          if(!Number.isInteger(amount)||amount<=0) return response({success:false,message:"Invalid plan amount"},400);
-          const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
-            .bind(amount,now,uid,amount).run();
-          if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
-          const profile=await getProfile();
-          profile.plusActiveUntil=Date.now()+days*86400000;
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,'Chutki Plus membership','PLUS',?,?,?)").bind(id,uid,amount,id,uid,now),
-            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now)
+          const [enabledRow, publicSettings]=await Promise.all([
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='allowChutkiPlus'").first(),
+            getPublicSettings()
           ]);
-          return response({success:true,plusActiveUntil:profile.plusActiveUntil});
+          const enabled = publicSettings.allowChutkiPlus ?? (enabledRow ? parseSetting(enabledRow.value) : true);
+          if (enabled === false) return response({success:false,message:"Chutki Plus is disabled by Admin"},403);
+          // Never trust the client-submitted amount or duration for a wallet debit.
+          const priceRupees=Number(publicSettings.plusPlanPrice ?? 99);
+          const configuredDays=Number(publicSettings.plusValidityDays ?? 30);
+          const amount=Math.round(priceRupees*100);
+          const days=Math.max(1,Math.min(365,Math.floor(configuredDays)));
+          if(!Number.isSafeInteger(amount)||amount<=0||!Number.isFinite(configuredDays)) return response({success:false,message:"Chutki Plus pricing is not configured correctly"},503);
+          const profile=await getProfile();
+          const baseExpiry=Math.max(Date.now(),Number(profile.plusActiveUntil||0));
+          profile.plusActiveUntil=baseExpiry+days*86400000;
+          const batch=await env.DB.batch([
+            env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,uid,amount),
+            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,'Chutki Plus membership','PLUS',?,?,? WHERE changes()=1").bind(id,uid,amount,id,uid,now),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at").bind("customer/"+uid+"/profile",JSON.stringify(profile),uid,now,now,id)
+          ]);
+          if(Number(batch[0]?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          return response({success:true,plusActiveUntil:profile.plusActiveUntil,amountPaise:amount});
         }
 
         if (action === "deposit_request") {
           const amount=Math.round(Number(body.amount||0)*100);
-          const [minRow,maxRow]=await Promise.all([
+          const [minRow,maxRow,publicSettings]=await Promise.all([
             env.DB.prepare("SELECT value FROM app_settings WHERE key='minCustomerDeposit'").first(),
-            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerDeposit'").first()
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerDeposit'").first(),
+            getPublicSettings()
           ]);
-          const minDeposit=Math.round(Number(minRow?.value||50)*100), maxDeposit=Math.round(Number(maxRow?.value||5000)*100);
+          const minDeposit=Math.round(Number(publicSettings.minCustomerDeposit ?? (minRow ? parseSetting(minRow.value) : 50))*100);
+          const maxDeposit=Math.round(Number(publicSettings.maxCustomerDeposit ?? (maxRow ? parseSetting(maxRow.value) : 5000))*100);
           const utr=String(body.utr||"").replace(/\s/g,"").toUpperCase();
-          if(!Number.isInteger(amount)||amount<5000||amount>500000||!/^\d{12}$/.test(utr)) return response({success:false,message:"Invalid deposit amount or UTR"},400);
+          if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(minDeposit)||!Number.isSafeInteger(maxDeposit)||minDeposit<=0||maxDeposit<minDeposit||amount<minDeposit||amount>maxDeposit||!/^\d{12}$/.test(utr)) return response({success:false,message:"Deposit amount must be within Admin's configured limits and a valid 12-digit UTR is required"},400);
           const profile=await getProfile();
           const prior=await env.DB.prepare("SELECT path FROM admin_documents WHERE path=?").bind("used_utr/"+utr).first();
           if(prior) return response({success:false,message:"This UTR has already been submitted"},409);
@@ -875,21 +901,23 @@ export default {
 
         if (action === "withdraw_request") {
           const amount=Math.round(Number(body.amount||0)*100);
-          const [minRow,maxRow]=await Promise.all([
+          const [minRow,maxRow,publicSettings]=await Promise.all([
             env.DB.prepare("SELECT value FROM app_settings WHERE key='minCustomerWithdraw'").first(),
-            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerWithdraw'").first()
+            env.DB.prepare("SELECT value FROM app_settings WHERE key='maxCustomerWithdraw'").first(),
+            getPublicSettings()
           ]);
-          const minWithdraw=Math.round(Number(minRow?.value||50)*100), maxWithdraw=Math.round(Number(maxRow?.value||5000)*100);
+          const minWithdraw=Math.round(Number(publicSettings.minCustomerWithdraw ?? (minRow ? parseSetting(minRow.value) : 50))*100);
+          const maxWithdraw=Math.round(Number(publicSettings.maxCustomerWithdraw ?? (maxRow ? parseSetting(maxRow.value) : 5000))*100);
           const upi=String(body.upiId||"").trim().slice(0,120);
-          if(!Number.isInteger(amount)||amount<minWithdraw||amount>maxWithdraw||!upi||upi.length>120) return response({success:false,message:"Invalid withdrawal amount or UPI ID"},400);
-          const debit=await env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?")
-            .bind(amount,now,uid,amount).run();
-          if(Number(debit.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'DEBIT',?,?,'WITHDRAWAL',?,?,?)").bind(id,uid,amount,"Withdrawal request to "+upi,id,uid,now),
-            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,admin_note,created_at,updated_at) VALUES(?,?,'WITHDRAWAL',?,'','PENDING',?,?,?)").bind(crypto.randomUUID(),uid,amount,"UPI: "+upi,now,now)
+          if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(minWithdraw)||!Number.isSafeInteger(maxWithdraw)||minWithdraw<=0||maxWithdraw<minWithdraw||amount<minWithdraw||amount>maxWithdraw||!upi||upi.length>120) return response({success:false,message:"Withdrawal amount must be within Admin's configured limits and a valid UPI ID is required"},400);
+          const requestId=crypto.randomUUID();
+          const batch=await env.DB.batch([
+            env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,uid,amount),
+            env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'DEBIT',?,?,'WITHDRAWAL',?,?,? WHERE changes()=1").bind(id,uid,amount,"Withdrawal request to "+upi,requestId,uid,now),
+            env.DB.prepare("INSERT INTO wallet_requests(id,customer_id,type,amount_paise,utr,status,admin_note,created_at,updated_at) SELECT ?,?,'WITHDRAWAL',?,'','PENDING',?,?,? WHERE EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?)").bind(requestId,uid,amount,"UPI: "+upi,now,now,id)
           ]);
-          return response({success:true});
+          if(Number(batch[0]?.meta?.changes||0)!==1) return response({success:false,message:"Insufficient wallet balance"},409);
+          return response({success:true,requestId});
         }
 
         if (action === "refund_request") {
