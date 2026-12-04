@@ -33,7 +33,7 @@ jobs:
           import fs from 'node:fs';
           const source = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
           const primaryStart = source.indexOf('url.pathname === "/api/rider/verify-pickup"');
-          const primaryEnd = source.indexOf('// RIDER: MARK ORDER DELIVERED', primaryStart);
+          const primaryEnd = source.indexOf('// LEGACY RIDER: SINGLE-ORDER DELIVERY COMPLETION.', primaryStart);
           const legacyStart = source.indexOf('const riderPickupMatch = url.pathname.match');
           const legacyEnd = source.indexOf('// ADMIN: STORE PARTNER APPLICATION REVIEW', legacyStart);
           const adminStart = source.indexOf('url.pathname === "/api/admin/orders/status"');
@@ -53,5 +53,27 @@ jobs:
           requireCheck(legacy.includes('cancellation_locked=1') && legacy.includes('pickup_verified_at=?'), 'Legacy pickup must also set pickup lock');
           requireCheck(admin.includes('% 9000 + 1000'), 'Admin ready code must match the 4-digit Rider input');
           requireCheck(admin.includes('out_for_delivery: ["picked_up"]'), 'Admin cannot bypass Store pickup verification');
-          console.log('Pickup security invariants: PASS');
+          const completionStart = source.indexOf('if(url.pathname==="/api/rider/complete-orders"');
+          const completionEnd = source.indexOf('// RIDER: ORDER LIVE LOCATION UPDATE + OPTIONAL TRAIL.', completionStart);
+          requireCheck(completionStart >= 0 && completionEnd > completionStart, 'Rider completion route is missing');
+          const completion = source.slice(completionStart, completionEnd);
+          for (const token of [
+            'delivery_pin',
+            'crypto.subtle.digest("SHA-256"',
+            'pinHash!==String(o.delivery_otp_hash)',
+            'delivery_otp_expires_at',
+            'nowMs>expiresAt',
+            'env.DB.batch(statements)',
+            'DELIVERY_GUARD',
+            'delivery_otp_hash=NULL'
+          ]) requireCheck(completion.includes(token), 'Missing delivery PIN safeguard: '+token);
+          const singleStart = source.indexOf('url.pathname === "/api/rider/complete-delivery"');
+          const singleEnd = source.indexOf('// RIDER: UPDATE BASIC PROFILE DETAILS', singleStart);
+          requireCheck(singleStart >= 0 && singleEnd > singleStart, 'Legacy single-order completion route is missing');
+          const single = source.slice(singleStart, singleEnd);
+          requireCheck(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)'), 'Legacy completion must verify Customer PIN');
+          requireCheck(source.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Rider API alias must forward Customer PIN');
+          requireCheck(source.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the Customer PIN');
+          console.log('Pickup and delivery PIN security invariants: PASS');
+
           NODE
