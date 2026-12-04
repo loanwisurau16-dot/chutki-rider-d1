@@ -13,6 +13,7 @@ import com.example.data.FeedbackRecord
 import com.example.data.OrderEarningBreakdown
 import com.example.data.OrderRecord
 import com.example.data.RiderEarningsCalculator
+import com.example.data.RiderFinancialSummary
 import com.example.data.RiderPayoutRecord
 import com.example.data.RiderProfile
 import com.example.data.RiderRating
@@ -121,6 +122,7 @@ data class FleetUiState(
     val riderSettlements: List<SettlementRecord> = emptyList(),
     val allSettlements: List<SettlementRecord> = emptyList(),
     val riderPayouts: List<RiderPayoutRecord> = emptyList(),
+    val authoritativeFinancialSummary: RiderFinancialSummary? = null,
     val totalCodCollected: Double = 0.0,
     val totalDeposited: Double = 0.0,
     val pendingCodSettlementAmount: Double = 0.0,
@@ -409,7 +411,13 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 recomputeTripsAndFinancials()
             }
         }
-        dataJobs = listOf(j1, j2, j4, j5, j6, j7, j8, j9)
+        val j10 = viewModelScope.launch {
+            repo.observeRiderFinancialSummary().collect { summary ->
+                _uiState.update { it.copy(authoritativeFinancialSummary = summary) }
+                recomputeTripsAndFinancials()
+            }
+        }
+        dataJobs = listOf(j1, j2, j4, j5, j6, j7, j8, j9, j10)
 
         tickerJob = viewModelScope.launch {
             while (true) {
@@ -1279,25 +1287,33 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
-            val totalDeposited = RiderEarningsCalculator.calculateVerifiedCodDeposits(state.riderSettlements)
-            val pendingCodSettlement = RiderEarningsCalculator.calculatePendingCodSettlements(state.riderSettlements)
-            val netCashInHand = (totalCodCollected - totalDeposited).coerceAtLeast(0.0)
-            val totalPaidPayout = state.riderPayouts.filter { it.status == "PAID" }.sumOf { it.amount }
-            val pendingPayout = state.riderPayouts.filter { it.status == "PENDING" || it.status == "APPROVED" }.sumOf { it.amount }
-            val availablePayout = RiderEarningsCalculator.calculateAvailablePayoutBalance(totalRiderEarned, state.riderPayouts)
+            val calculatedDeposited = RiderEarningsCalculator.calculateVerifiedCodDeposits(state.riderSettlements)
+            val calculatedPendingSettlement = RiderEarningsCalculator.calculatePendingCodSettlements(state.riderSettlements)
+            val calculatedPaidPayout = state.riderPayouts.filter { it.status == "PAID" }.sumOf { it.amount }
+            val calculatedPendingPayout = state.riderPayouts.filter { it.status == "PENDING" || it.status == "APPROVED" }.sumOf { it.amount }
+            val financialSummary = state.authoritativeFinancialSummary
+            val lifetimeCodCollected = financialSummary?.codCollected ?: totalCodCollected
+            val lifetimeDeposited = financialSummary?.codDeposited ?: calculatedDeposited
+            val lifetimePendingSettlement = financialSummary?.codPendingSettlement ?: calculatedPendingSettlement
+            val lifetimeCashInHand = (lifetimeCodCollected - lifetimeDeposited).coerceAtLeast(0.0)
+            val lifetimeTotalEarned = financialSummary?.totalEarned ?: totalRiderEarned
+            val lifetimePaidPayout = financialSummary?.paidPayout ?: calculatedPaidPayout
+            val lifetimePendingPayout = financialSummary?.pendingPayout ?: calculatedPendingPayout
+            val lifetimeAvailablePayout = financialSummary?.availablePayout
+                ?: RiderEarningsCalculator.calculateAvailablePayoutBalance(totalRiderEarned, state.riderPayouts)
 
             _uiState.update {
                 it.copy(
                     activeTrips = activeTrips,
                     completedTrips = completedTrips,
-                    totalCodCollected = totalCodCollected,
-                    totalDeposited = totalDeposited,
-                    pendingCodSettlementAmount = pendingCodSettlement,
-                    netCashInHand = netCashInHand,
-                    totalRiderEarned = totalRiderEarned,
-                    totalRiderPaidPayout = totalPaidPayout,
-                    pendingPayoutAmount = pendingPayout,
-                    availablePayoutBalance = availablePayout,
+                    totalCodCollected = lifetimeCodCollected,
+                    totalDeposited = lifetimeDeposited,
+                    pendingCodSettlementAmount = lifetimePendingSettlement,
+                    netCashInHand = lifetimeCashInHand,
+                    totalRiderEarned = lifetimeTotalEarned,
+                    totalRiderPaidPayout = lifetimePaidPayout,
+                    pendingPayoutAmount = lifetimePendingPayout,
+                    availablePayoutBalance = lifetimeAvailablePayout,
                     todayTripsCount = todayTripKeys.size,
                     todayEarnings = todayEarnings,
                     todayCodCollected = todayCodCollected,
