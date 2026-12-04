@@ -11,6 +11,16 @@ import org.junit.Test
 class RiderMapsNavigatorTest {
 
     @Test
+    fun `fresh location timestamps accept only recent non future fixes`() {
+        val now = 1_800_000_000_000L
+        assertTrue(RiderMapsNavigator.isFreshLocationTimestamp(now, now, 120_000L))
+        assertTrue(RiderMapsNavigator.isFreshLocationTimestamp(now - 120_000L, now, 120_000L))
+        assertFalse(RiderMapsNavigator.isFreshLocationTimestamp(now - 120_001L, now, 120_000L))
+        assertFalse(RiderMapsNavigator.isFreshLocationTimestamp(now + 1L, now, 120_000L))
+        assertFalse(RiderMapsNavigator.isFreshLocationTimestamp(0L, now, 120_000L))
+    }
+
+    @Test
     fun `buildMapsLaunchPlan automatically includes rider exact origin coordinates when within drivable range`() {
         val plan = RiderMapsNavigator.buildMapsLaunchPlan(
             originLat = 26.452412,
