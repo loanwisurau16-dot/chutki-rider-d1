@@ -25,6 +25,35 @@ jobs:
           test "$status" = "200"
           node -e "const x=require('./health.json'); if(x.success!==true || x.database!=='connected') process.exit(1); console.log('Worker health and D1: PASS', x.databaseRoundTripMs)"
 
+      - name: Check pickup verification and cancellation policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('fs');
+          const source = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const extract = (start, end) => {
+            const a = source.indexOf(start);
+            const b = source.indexOf(end, a + start.length);
+            if (a < 0 || b < 0) throw new Error('Missing route boundary: '+start);
+            return source.slice(a, b);
+          };
+          const primary = extract('url.pathname === "/api/rider/verify-pickup"', '// RIDER: MARK ORDER DELIVERED');
+          const legacy = extract('const riderPickupMatch = url.pathname.match', '// ADMIN: STORE PARTNER APPLICATION REVIEW');
+          const admin = extract('url.pathname === "/api/admin/orders/status"', '// ADMIN: LIST ORDERS (read-only)');
+          const store = extract('url.pathname === "/api/store/orders/ready-for-pickup"', '// RIDER: VERIFY STORE-ISSUED RANDOM PICKUP CODE');
+          const assert = (ok, message) => { if (!ok) throw new Error(message); };
+          assert(primary.includes('submittedHash !== order.pickup_code_hash'), 'Primary Rider pickup must verify the Store random hash');
+          assert(primary.includes('pickup_verified_at=?') && primary.includes('cancellation_locked=1'), 'Primary pickup must timestamp and lock cancellation');
+          assert(legacy.includes('submittedHash !== order.pickup_code_hash'), 'Legacy pickup route must use the same Store random hash');
+          assert(!legacy.includes('Math.imul(h,31)') && !legacy.includes('const expected=String((h==='), 'Order-ID-derived pickup credentials are forbidden');
+          assert(legacy.includes('pickup_verified_at=?') && legacy.includes('cancellation_locked=1'), 'Legacy pickup must also set the cancellation lock');
+          assert(store.includes('crypto.getRandomValues') && store.includes('pickup_code_hash'), 'Store must issue random pickup code and store only its hash');
+          assert(admin.includes('% 9000 + 1000'), 'Admin READY code must be 4 digits');
+          assert(admin.includes('out_for_delivery: ["picked_up"]'), 'Admin cannot bypass verified pickup');
+          console.log('Pickup and post-pickup cancellation policy: PASS');
+          NODE
+
       - name: Check rider public earning configuration
         shell: bash
         run: |
