@@ -83,6 +83,15 @@ CREATE TABLE IF NOT EXISTS rider_order_location_history (id TEXT PRIMARY KEY, or
 
 CREATE TABLE IF NOT EXISTS rider_payout_allocations (   id TEXT PRIMARY KEY,   payout_request_id TEXT NOT NULL     REFERENCES rider_payout_requests(id) ON DELETE RESTRICT,   earning_id TEXT NOT NULL UNIQUE     REFERENCES delivery_earnings(id) ON DELETE RESTRICT,   amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP );
 
+CREATE TABLE IF NOT EXISTS rider_payout_allocation_parts (
+  id TEXT PRIMARY KEY,
+  payout_request_id TEXT NOT NULL REFERENCES rider_payout_requests(id) ON DELETE RESTRICT,
+  earning_id TEXT NOT NULL REFERENCES delivery_earnings(id) ON DELETE RESTRICT,
+  amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(payout_request_id,earning_id)
+);
+
 CREATE TABLE IF NOT EXISTS rider_payout_requests (   id TEXT PRIMARY KEY,   rider_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,   amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),   upi_id_snapshot TEXT,   status TEXT NOT NULL DEFAULT 'pending'     CHECK (status IN ('pending','approved','paid','rejected','cancelled')),   rider_note TEXT,   admin_note TEXT,   reviewed_by TEXT REFERENCES users(id) ON DELETE SET NULL,   reviewed_at TEXT,   paid_at TEXT,   payment_reference TEXT,   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP );
 
 CREATE TABLE IF NOT EXISTS rider_profiles (   rider_id TEXT PRIMARY KEY,   vehicle_type TEXT,   vehicle_number TEXT,   upi_id TEXT,   approved INTEGER NOT NULL DEFAULT 0     CHECK (approved IN (0, 1)),   online INTEGER NOT NULL DEFAULT 0     CHECK (online IN (0, 1)),   suspended INTEGER NOT NULL DEFAULT 0     CHECK (suspended IN (0, 1)),   admin_note TEXT,   rating_avg REAL NOT NULL DEFAULT 0,   rating_count INTEGER NOT NULL DEFAULT 0,   kyc_status TEXT NOT NULL DEFAULT 'pending',   kyc_document_key TEXT,   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, shift_started_at INTEGER NOT NULL DEFAULT 0, last_seen TEXT, gps_accuracy REAL, cod_review_flagged INTEGER NOT NULL DEFAULT 0, cod_assignment_restricted INTEGER NOT NULL DEFAULT 0, cod_limit_breaches INTEGER NOT NULL DEFAULT 0, last_cod_breach_at TEXT, cod_restriction_reason TEXT, cod_auto_cleared_at TEXT, cod_settlement_verified_at TEXT,   FOREIGN KEY (rider_id) REFERENCES users(id)     ON DELETE CASCADE );
