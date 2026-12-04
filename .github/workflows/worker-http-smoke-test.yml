@@ -1,4 +1,5 @@
 name: Worker HTTP Smoke Tests
+# Post-deploy validation trigger: Chutki API Worker version 109.
 # Runs against the live Worker after a source deployment; never mutates D1.
 
 on:
