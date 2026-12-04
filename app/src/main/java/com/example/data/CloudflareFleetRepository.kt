@@ -45,6 +45,7 @@ private data class CloudflareSyncSnapshot(
     val emergencies: List<EmergencyRequestRecord> = emptyList(),
     val settlements: List<SettlementRecord> = emptyList(),
     val payouts: List<RiderPayoutRecord> = emptyList(),
+    val financialSummary: RiderFinancialSummary? = null,
     val profileLoadedForUid: String = ""
 )
 
@@ -245,6 +246,7 @@ class CloudflareFleetRepository(context: Context) {
                 val emergenciesArr = root.optJSONArray("emergencies")
                 val settlementsArr = root.optJSONArray("settlements")
                 val payoutsArr = root.optJSONArray("payouts")
+                val financialSummaryObj = root.optJSONObject("financialSummary")
 
                 snapshot.update { prev ->
                     prev.copy(
@@ -259,6 +261,17 @@ class CloudflareFleetRepository(context: Context) {
                         emergencies = if (emergenciesArr != null) parseEmergencies(emergenciesArr) else prev.emergencies,
                         settlements = if (settlementsArr != null) parseSettlements(settlementsArr) else prev.settlements,
                         payouts = if (payoutsArr != null) parsePayouts(payoutsArr) else prev.payouts,
+                        financialSummary = financialSummaryObj?.let { summary ->
+                            RiderFinancialSummary(
+                                codCollected = summary.optLong("codCollectedPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                codDeposited = summary.optLong("codDepositedPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                codPendingSettlement = summary.optLong("codPendingPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                totalEarned = summary.optLong("totalEarnedPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                paidPayout = summary.optLong("paidPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                pendingPayout = summary.optLong("pendingPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                availablePayout = summary.optLong("availablePayoutPaise", 0L).coerceAtLeast(0L) / 100.0
+                            )
+                        } ?: prev.financialSummary,
                         profileLoadedForUid = uid
                     )
                 }
@@ -549,6 +562,11 @@ class CloudflareFleetRepository(context: Context) {
     fun observeRiderPayouts(uid: String): Flow<List<RiderPayoutRecord>> {
         engine.ensureStarted()
         return engine.snapshot.map { it.payouts }.distinctUntilChanged()
+    }
+
+    fun observeRiderFinancialSummary(): Flow<RiderFinancialSummary?> {
+        engine.ensureStarted()
+        return engine.snapshot.map { it.financialSummary }.distinctUntilChanged()
     }
 
     suspend fun updateRiderOnline(uid: String, online: Boolean, shiftStartedAtMs: Long = 0L) {
