@@ -618,7 +618,11 @@ export default {
         for (const i of itemsQ.results||[]) { if(!itemMap[i.order_id]) itemMap[i.order_id]=[]; itemMap[i.order_id].push({itemId:i.product_id,name:i.product_name,qty:Number(i.quantity),price:Number(i.unit_price_paise)/100}); }
         for (const o of ordersQ.results||[]) { const meta=orderMeta[o.id]||{}; orders[o.id]={orderId:o.id,batchGroupId:meta.batchGroupId||o.id,customerUid:uid,restaurantId:o.store_id,deliveryUid:o.rider_id||null,status:o.status,deliverySlot:o.order_notes||"EXPRESS_15",subtotalAmount:Number(o.subtotal_paise)/100,deliveryCharge:Number(o.delivery_fee_paise)/100,totalAmount:Number(o.total_paise)/100,paymentStatus:o.payment_status,paymentMode:o.payment_method||"",transactionId:o.transaction_id||o.payment_reference||"",items:itemMap[o.id]||[],createdAt:Date.parse(o.created_at)||Date.now(),updatedAt:Date.parse(o.updated_at)||Date.now(),customerLat:o.delivery_latitude,customerLng:o.delivery_longitude,address:meta.address||profile.address||"",phone:meta.phone||user.phone||"",locationLink:meta.locationLink||"",deliveryOtp:meta.deliveryOtp||"",riderTip:Number(meta.riderTipPaise||0)/100,cancelledBy:o.cancelled_by||"",cancelReason:o.cancel_reason||""}; }
         for (const t of txs.results||[]) walletTransactions[t.id]={type:t.type,amount:Number(t.amount_paise)/100,note:t.note||"",createdAt:Date.parse(t.created_at)||Date.now()};
-        for (const s of settingsQ.results||[]) { try { settings[s.key]=JSON.parse(s.value); } catch { settings[s.key]=s.value; } }
+        for (const s of settingsQ.results||[]) settings[s.key]=parseSetting(s.value);
+        try {
+          const publicSettings=publicSettingsRow?.value_json ? JSON.parse(publicSettingsRow.value_json) : {};
+          if (publicSettings && typeof publicSettings === "object" && !Array.isArray(publicSettings)) Object.assign(settings, publicSettings);
+        } catch {}
         for (const r of ridersQ.results||[]) deliveryPartners[r.id]={name:r.name||"Delivery Partner",phone:r.phone||"",lat:r.current_latitude,lng:r.current_longitude,vehicle:r.vehicle_type||"",approved:!!r.approved,online:!!r.online,suspended:!!r.suspended,ratingAvg:Number(r.rating_avg||0),ratingCount:Number(r.rating_count||0)};
         for (const f of feedbackQ.results||[]) { try { const item=JSON.parse(f.value_json); if(item.uid===uid) feedbacks[item.id||f.path.split("/").pop()]=item; } catch {} }
         return response({success:true,user:{id:user.id,uid:user.id,email:user.email,name:user.name,role:"customer"},
