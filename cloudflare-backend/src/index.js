@@ -864,7 +864,8 @@ export default {
           const days=Math.max(1,Math.min(365,Math.floor(configuredDays)));
           if(!Number.isSafeInteger(amount)||amount<=0||!Number.isFinite(configuredDays)) return response({success:false,message:"Chutki Plus pricing is not configured correctly"},503);
           const profile=await getProfile();
-          const baseExpiry=Math.max(Date.now(),Number(profile.plusActiveUntil||0));
+          const currentExpiry=Number(profile.plusActiveUntil||0);
+          const baseExpiry=Math.max(Date.now(),Number.isFinite(currentExpiry)?currentExpiry:0);
           profile.plusActiveUntil=baseExpiry+days*86400000;
           const batch=await env.DB.batch([
             env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise-?,updated_at=? WHERE customer_id=? AND balance_paise>=?").bind(amount,now,uid,amount),
@@ -886,7 +887,6 @@ export default {
           const maxDeposit=Math.round(Number(publicSettings.maxCustomerDeposit ?? (maxRow ? parseSetting(maxRow.value) : 5000))*100);
           const utr=String(body.utr||"").replace(/\s/g,"").toUpperCase();
           if(!Number.isSafeInteger(amount)||!Number.isSafeInteger(minDeposit)||!Number.isSafeInteger(maxDeposit)||minDeposit<=0||maxDeposit<minDeposit||amount<minDeposit||amount>maxDeposit||!/^\d{12}$/.test(utr)) return response({success:false,message:"Deposit amount must be within Admin's configured limits and a valid 12-digit UTR is required"},400);
-          const profile=await getProfile();
           const prior=await env.DB.prepare("SELECT path FROM admin_documents WHERE path=?").bind("used_utr/"+utr).first();
           if(prior) return response({success:false,message:"This UTR has already been submitted"},409);
           const screenshot=String(body.screenshot||"");
