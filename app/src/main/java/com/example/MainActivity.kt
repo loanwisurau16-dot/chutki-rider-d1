@@ -393,7 +393,13 @@ fun FleetRootScreen(
                     onOpenAgreement = viewModel::openAgreementModal,
                     onSignIn = viewModel::signIn,
                     onSendPasswordReset = viewModel::sendPasswordReset,
-                    onRegister = viewModel::registerRider
+                    onRegister = viewModel::registerRider,
+                    isEmailVerificationPending = uiState.isEmailVerificationPending,
+                    pendingVerificationEmail = uiState.pendingVerificationEmail,
+                    isEmailVerificationLoading = uiState.isEmailVerificationLoading,
+                    emailVerificationMessage = uiState.emailVerificationMessage,
+                    onVerifyRiderEmail = viewModel::verifyRiderEmail,
+                    onResendRiderVerification = viewModel::resendRiderVerificationEmail
                 )
             }
 
