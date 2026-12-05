@@ -35,6 +35,12 @@ data class CloudflareUser(
     val displayName: String = ""
 )
 
+data class RiderRegistrationResult(
+    val user: CloudflareUser?,
+    val requiresEmailVerification: Boolean = false,
+    val verificationEmailSent: Boolean = false
+)
+
 private data class CloudflareSyncSnapshot(
     val riderProfile: RiderProfile = RiderProfile(),
     val stores: Map<String, StoreInfo> = emptyMap(),
@@ -407,9 +413,9 @@ class CloudflareFleetRepository(context: Context) {
         vehicle: String,
         password: String,
         acceptedSettings: AdminSettings
-    ): Result<CloudflareUser> {
+    ): Result<RiderRegistrationResult> {
         engine.ensureStarted()
-        val cleanEmail = email.trim()
+        val cleanEmail = email.trim().lowercase()
         val cleanName = SecurityUtils.sanitizeText(name.trim())
         val cleanPhone = phone.filter { it.isDigit() }.takeLast(10)
         val cleanUpi = upiId.trim()
@@ -432,16 +438,54 @@ class CloudflareFleetRepository(context: Context) {
 
         return engine.requestJson("POST", "/api/auth/register", payload, requireAuth = false)
             .mapCatching { root ->
+                if (root.optBoolean("requiresEmailVerification", false)) {
+                    return@mapCatching RiderRegistrationResult(
+                        user = null,
+                        requiresEmailVerification = true,
+                        verificationEmailSent = root.optBoolean("verificationEmailSent", false)
+                    )
+                }
+                // Backward compatibility while an older Worker version may still be deployed.
                 val token = root.optString("token").trim()
                 val userObj = root.optJSONObject("user") ?: root.optJSONObject("rider") ?: root
                 val uid = userObj.optString("uid").ifBlank { userObj.optString("id") }
                 if (token.isBlank() || uid.isBlank()) {
-                    throw IllegalStateException("Invalid registration response from Cloudflare Worker.")
+                    throw IllegalStateException("Registration did not return a verification state or a valid session.")
                 }
                 val user = CloudflareUser(
                     uid = uid,
                     email = userObj.optString("email").ifBlank { cleanEmail },
                     displayName = userObj.optString("name").ifBlank { cleanName }
+                )
+                engine.setAuthenticatedSession(token, user)
+                RiderRegistrationResult(user = user)
+            }
+            .recoverCatching { throw IllegalStateException(mapAuthError(it), it) }
+    }
+
+    suspend fun resendRiderVerificationEmail(email: String): Result<Boolean> {
+        val payload = JSONObject().put("email", email.trim().lowercase())
+        return engine.requestJson("POST", "/api/auth/rider/resend-verification", payload, requireAuth = false)
+            .map { root -> root.optBoolean("sent", false) }
+            .recoverCatching { throw IllegalStateException(mapAuthError(it), it) }
+    }
+
+    suspend fun verifyRiderEmail(email: String, code: String): Result<CloudflareUser> {
+        val payload = JSONObject()
+            .put("email", email.trim().lowercase())
+            .put("code", code.trim())
+        return engine.requestJson("POST", "/api/auth/rider/verify-email", payload, requireAuth = false)
+            .mapCatching { root ->
+                val token = root.optString("token").trim()
+                val userObj = root.optJSONObject("user") ?: JSONObject()
+                val uid = userObj.optString("uid").ifBlank { userObj.optString("id") }
+                if (token.isBlank() || uid.isBlank() || userObj.optString("role") != "rider") {
+                    throw IllegalStateException("Invalid email verification response from Cloudflare Worker.")
+                }
+                val user = CloudflareUser(
+                    uid = uid,
+                    email = userObj.optString("email").ifBlank { email.trim().lowercase() },
+                    displayName = userObj.optString("name")
                 )
                 engine.setAuthenticatedSession(token, user)
                 user
