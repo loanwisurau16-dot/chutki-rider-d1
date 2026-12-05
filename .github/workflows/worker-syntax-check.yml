@@ -43,6 +43,8 @@ jobs:
           echo "Rider Worker mirror matches the canonical Customer Worker source."
       - name: Validate Worker module syntax
         run: node --check --input-type=module < cloudflare-backend/src/index.js
+      - name: Rider email verification regression tests
+        run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
       - name: Paytm checksum signature tests
         run: node --test cloudflare-backend/tests/paytm-checksum.test.mjs
       - name: Verify pickup security invariants
