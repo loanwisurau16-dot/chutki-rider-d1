@@ -948,7 +948,7 @@ async function getAuthUser(request, env) {
   }
 
   const user = await env.DB.prepare(
-    "SELECT id, name, email, phone, role, status, token_version FROM users WHERE id = ?"
+    "SELECT id, name, email, phone, role, status, token_version, email_verification_required, email_verified_at FROM users WHERE id = ?"
   ).bind(payload.sub).first();
 
   if (!user || user.status !== "active") {
@@ -959,6 +959,18 @@ async function getAuthUser(request, env) {
   // increment the DB version, immediately invalidating previously issued tokens.
   if (Number(payload.tv || 0) !== Number(user.token_version || 0)) {
     return { error: response({ success: false, code: "TOKEN_REVOKED", message: "Session expired. Please sign in again." }, 401) };
+  }
+
+  if (String(user.role || "").toLowerCase() === "store" &&
+      (Number(user.email_verification_required || 0) === 1 || !user.email_verified_at)) {
+    return {
+      error: response({
+        success:false,
+        code:"EMAIL_VERIFICATION_REQUIRED",
+        message:"Verify your Store email address before using Store services.",
+        email:user.email
+      },403)
+    };
   }
 
   return { user };
@@ -1629,7 +1641,7 @@ export default {
       try {
         const body = await request.json().catch(() => ({}));
         const email = String(body.email || "").trim().toLowerCase();
-        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
           return response({success:false,message:"Enter a valid Store email address."},400);
         }
         const account = await env.DB.prepare(
@@ -1663,8 +1675,8 @@ export default {
         const body = await request.json().catch(() => ({}));
         const email = String(body.email || "").trim().toLowerCase();
         const otp = String(body.code || "").trim();
-        if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) ||
-            email.length > 254 || !/^\\d{6}$/.test(otp)) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+            email.length > 254 || !/^\d{6}$/.test(otp)) {
           return response({success:false,message:"Enter the Store email address and 6-digit verification code."},400);
         }
         const account = await env.DB.prepare(
