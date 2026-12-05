@@ -152,3 +152,41 @@ test("Admin Store application approval creates a verification-required account",
   assert.ok(route.includes('storeStatus:"pending"'));
   assert.ok(route.includes("Admin must still approve the Store profile separately"));
 });
+
+
+test("Every Rider operational route requires approval and verified email", () => {
+  const gate = extract("async function checkRiderOperationalAccess(user, env)", "export default {");
+  assert.ok(gate.includes("RIDER_NOT_APPROVED"));
+  assert.ok(gate.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
+  assert.ok(gate.includes("email_verification_required"));
+  assert.ok(gate.includes("email_verified_at"));
+});
+
+test("Admin assignment atomically rechecks Rider approval and email verification", () => {
+  const route = extract(
+    'if (url.pathname === "/api/admin/orders/assign-rider"',
+    "// ADMIN: LIST RIDERS (read-only)"
+  );
+  assert.ok(route.includes("rp.approved=1"));
+  assert.ok(route.includes("rp.suspended=0"));
+  assert.ok(route.includes("u.email_verified_at IS NOT NULL"));
+  assert.ok(route.includes("u.email_verification_required"));
+  assert.ok(route.includes("assignment.meta?.changes"));
+});
+
+test("Pass-order reassignment excludes unapproved and unverified Riders and rechecks atomically", () => {
+  const route = extract(
+    'if(url.pathname==="/api/rider/pass-orders"',
+    "// RIDER: START THE DELIVERY LEG"
+  );
+  assert.ok(route.includes("rp.approved=1"));
+  assert.ok(route.includes("rp.suspended=0"));
+  assert.ok(route.includes("u.email_verified_at IS NOT NULL"));
+  assert.ok(route.includes("u.email_verification_required"));
+  assert.ok(route.includes("assigned.meta?.changes"));
+});
+
+test("Rider sync does not expose assigned orders to pending or unverified Riders", () => {
+  assert.ok(source.includes("rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL"));
+  assert.ok(source.includes("COALESCE(u.email_verification_required,0)=0"));
+});
