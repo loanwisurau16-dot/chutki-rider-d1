@@ -544,8 +544,17 @@ class CloudflareFleetRepository(context: Context) {
         if (lower.contains("timeout") || lower.contains("unable to resolve host") || lower.contains("failed to connect")) {
             return "Unable to reach Cloudflare backend. Check your internet connection and CLOUDFLARE_API_BASE_URL."
         }
-        if (lower.contains("already") || lower.contains("exists") || lower.contains("duplicate")) {
-            return "This email or mobile is already registered. Switch to Sign In."
+        if (lower.contains("email") &&
+            (lower.contains("already") || lower.contains("exists") || lower.contains("duplicate") ||
+                lower.contains("registered") || lower.contains("unique"))
+        ) {
+            return "This email already has a Chutki account. Sign in instead; use Reset Password if the old password does not work."
+        }
+        if (lower.contains("phone") || lower.contains("mobile")) {
+            return "This mobile number is already linked to an account. Sign in with the registered email."
+        }
+        if (lower.contains("already") || lower.contains("exists") || lower.contains("duplicate") || lower.contains("registered")) {
+            return "This account is already registered. Switch to Sign In."
         }
         if (lower.contains("invalid") || lower.contains("incorrect") || lower.contains("unauthorized") || lower.contains("password")) {
             return raw.ifBlank { "Incorrect email or password. Please check your credentials." }
