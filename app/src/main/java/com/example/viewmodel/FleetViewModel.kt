@@ -548,7 +548,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                             authError = null,
                             isEmailVerificationPending = true,
                             pendingVerificationEmail = activeIdentifier,
-                            emailVerificationMessage = "Verify your email to continue. Enter the 6-digit code sent to your inbox."
+                            emailVerificationMessage = baseMsg
                         )
                     }
                     return@onFailure
