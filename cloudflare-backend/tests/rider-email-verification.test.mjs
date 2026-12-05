@@ -110,6 +110,15 @@ test("All authenticated Store Worker routes require email verification", () => {
   assert.ok(gate.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
 });
 
+test("Store operational APIs stay locked until Admin approves the Store profile", () => {
+  const gate = extract("async function getAuthUser(request, env)", "function checkRole(user, allowedRoles)");
+  assert.ok(gate.includes('code:"STORE_APPROVAL_REQUIRED"'));
+  assert.ok(gate.includes("SELECT status,approved,suspended FROM stores WHERE owner_id=?"));
+  assert.ok(gate.includes("Number(store.approved) !== 1"));
+  assert.ok(gate.includes('requestUrl.pathname === "/api/store/profile"'));
+  assert.ok(gate.includes('requestUrl.pathname === "/api/auth/logout"'));
+});
+
 test("Admin Rider assignment requires Admin approval and email verification", () => {
   const route = extract(
     'if (url.pathname === "/api/admin/orders/assign-rider"',
