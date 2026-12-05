@@ -27,3 +27,6 @@ View your app in AI Studio: https://ai.studio/apps/046b03db-84a9-423c-8fcc-1493a
 - Android Rider builds use `https://chutki-api.nurhussainpramanik15.workers.dev` from `.env.example`.
 - `cloudflare-backend/src/index.js` is kept as a synchronized source mirror of the canonical Worker in `Chutki-User-v1/cloudflare-worker/src/index.js`. Do not deploy a stale Rider-only Worker over the shared service.
 - `cloudflare-backend/schema.sql` is a read-only production schema snapshot from 2026-12-03. It is for reference/fresh environments only; never apply it to the populated production database.
+
+
+Rider authentication duplicate-account handling updated; Android APK CI remains enabled even when an unrelated test fails.
