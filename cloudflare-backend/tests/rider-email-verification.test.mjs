@@ -106,7 +106,7 @@ test("All authenticated Store Worker routes require email verification", () => {
   const gate = extract("async function getAuthUser(request, env)", "function checkRole(user, allowedRoles)");
   assert.ok(gate.includes("email_verification_required"));
   assert.ok(gate.includes("email_verified_at"));
-  assert.ok(gate.includes('String(user.role || "").toLowerCase() === "store"'));
+  assert.ok(gate.includes('userRole === "store"'));
   assert.ok(gate.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
 });
 
