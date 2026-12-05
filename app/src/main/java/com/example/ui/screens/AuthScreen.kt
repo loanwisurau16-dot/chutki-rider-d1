@@ -121,7 +121,13 @@ fun AuthScreen(
     onOpenAgreement: (initialTab: Int) -> Unit,
     onSignIn: (identifier: String, password: String, rememberMe: Boolean) -> Unit,
     onSendPasswordReset: (identifier: String) -> Unit,
-    onRegister: (name: String, email: String, phone: String, upiId: String, vehicle: String, password: String) -> Unit
+    onRegister: (name: String, email: String, phone: String, upiId: String, vehicle: String, password: String) -> Unit,
+    isEmailVerificationPending: Boolean,
+    pendingVerificationEmail: String,
+    isEmailVerificationLoading: Boolean,
+    emailVerificationMessage: String?,
+    onVerifyRiderEmail: (email: String, code: String) -> Unit,
+    onResendRiderVerification: (email: String) -> Unit
 ) {
     var isLoginTab by rememberSaveable { mutableStateOf(true) }
     var showForgotDialog by rememberSaveable { mutableStateOf(false) }
@@ -692,6 +698,105 @@ fun AuthScreen(
             },
             onSendReset = onSendPasswordReset
         )
+    }
+
+    if (isEmailVerificationPending) {
+        RiderEmailVerificationDialog(
+            email = pendingVerificationEmail,
+            isLoading = isEmailVerificationLoading,
+            message = emailVerificationMessage,
+            onVerify = { code -> onVerifyRiderEmail(pendingVerificationEmail, code) },
+            onResend = { onResendRiderVerification(pendingVerificationEmail) }
+        )
+    }
+}
+
+@Composable
+private fun RiderEmailVerificationDialog(
+    email: String,
+    isLoading: Boolean,
+    message: String?,
+    onVerify: (String) -> Unit,
+    onResend: () -> Unit
+) {
+    var code by rememberSaveable(email) { mutableStateOf("") }
+
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
+    ) {
+        Surface(
+            color = TerminalSurface,
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.dp, TerminalBorder),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = EmeraldBright, modifier = Modifier.size(24.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Verify Rider Email", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "A 6-digit verification code is required before Rider sign-in. The code is valid for 10 minutes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(email, style = MaterialTheme.typography.labelLarge, color = EmeraldBright)
+                Spacer(Modifier.height(16.dp))
+                FleetTextField(
+                    value = code,
+                    onValueChange = { raw -> code = raw.filter(Char::isDigit).take(6) },
+                    label = "6-Digit Email Code",
+                    placeholder = "000000",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.testTag("rider_email_verify_code")
+                )
+                if (!message.isNullOrBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (message.contains("could not", true) ||
+                            message.contains("invalid", true) ||
+                            message.contains("failed", true)) CrimsonLight else SkyInfo
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Button(
+                    onClick = { onVerify(code) },
+                    enabled = !isLoading && code.length == 6,
+                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                    modifier = Modifier.fillMaxWidth().height(50.dp).testTag("rider_email_verify_submit")
+                ) {
+                    if (isLoading) {
+                        CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                    } else {
+                        Text("Verify Email & Continue")
+                    }
+                }
+                TextButton(
+                    onClick = onResend,
+                    enabled = !isLoading,
+                    modifier = Modifier.fillMaxWidth().testTag("rider_email_resend_code")
+                ) {
+                    Text("Resend Code", color = SkyInfo)
+                }
+                Text(
+                    "Check Spam/Junk if the code is not in your inbox. Do not share this code.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 
