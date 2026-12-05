@@ -154,6 +154,20 @@ fun AuthScreen(
     var regConfirmVisible by rememberSaveable { mutableStateOf(false) }
     var regAgreementAccepted by rememberSaveable { mutableStateOf(false) }
 
+    // A duplicate email is an existing account, not a reason to create another Rider.
+    // Send the user to Sign In and retain the email they just entered.
+    LaunchedEffect(authError) {
+        val message = authError.orEmpty()
+        val isDuplicateAccount = message.contains("already", ignoreCase = true) ||
+            message.contains("registered", ignoreCase = true) ||
+            message.contains("duplicate", ignoreCase = true)
+        if (isDuplicateAccount) {
+            isLoginTab = true
+            if (regEmail.isNotBlank()) loginIdentifier = regEmail.trim()
+            loginPassword = ""
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
