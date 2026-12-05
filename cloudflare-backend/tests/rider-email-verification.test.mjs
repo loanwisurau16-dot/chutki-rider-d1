@@ -66,3 +66,78 @@ test("Rider OTP verification is expiring, attempt-limited, atomic and returns a 
   assert.ok(route.includes("makeToken(verifiedUser, env.JWT_SECRET)"));
   assert.ok(route.includes('role:"rider"'));
 });
+
+
+test("Store password login sends a verification OTP and withholds the JWT", () => {
+  const route = extract("// CUSTOMER LOGIN", "// RIDER EMAIL VERIFICATION:");
+  assert.ok(route.includes("storeEmailUnverified"));
+  assert.ok(route.includes('issueCustomerAuthCode(env, user, "VERIFY_EMAIL")'));
+  assert.ok(route.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
+  assert.ok(route.includes("store_email_verification_send_failed"));
+});
+
+test("Store resend endpoint is role-scoped and rate-limited", () => {
+  const route = extract(
+    'if (url.pathname === "/api/auth/store/resend-verification"',
+    'if (url.pathname === "/api/auth/store/verify-email"'
+  );
+  assert.ok(route.includes("role='store'"));
+  assert.ok(route.includes("email_verified_at IS NULL"));
+  assert.ok(route.includes('issueCustomerAuthCode(env, account, "VERIFY_EMAIL")'));
+  assert.ok(route.includes("sent:Boolean(issued.sent)"));
+});
+
+test("Store OTP verification expires, limits attempts, commits atomically and returns a Store JWT", () => {
+  const route = extract(
+    'if (url.pathname === "/api/auth/store/verify-email"',
+    "// CUSTOMER EMAIL VERIFICATION AND PASSWORD RESET OTP ROUTES"
+  );
+  assert.ok(route.includes("role='store'"));
+  assert.ok(route.includes('verifyCustomerAuthCode(env, account.id, "VERIFY_EMAIL", otp)'));
+  assert.ok(route.includes("expires_at>? AND attempts<5"));
+  assert.ok(route.includes("env.DB.batch(["));
+  assert.ok(route.includes("email_verification_required=0"));
+  assert.ok(route.includes("makeToken(verifiedUser, env.JWT_SECRET)"));
+  assert.ok(route.includes('role:"store"'));
+});
+
+test("All authenticated Store Worker routes require email verification", () => {
+  const gate = extract("async function getAuthUser(request, env)", "function checkRole(user, allowedRoles)");
+  assert.ok(gate.includes("email_verification_required"));
+  assert.ok(gate.includes("email_verified_at"));
+  assert.ok(gate.includes('String(user.role || "").toLowerCase() === "store"'));
+  assert.ok(gate.includes('code:"EMAIL_VERIFICATION_REQUIRED"'));
+});
+
+test("Admin Rider assignment requires Admin approval and email verification", () => {
+  const route = extract(
+    'if (url.pathname === "/api/admin/orders/assign-rider"',
+    "// ADMIN: LIST RIDERS (read-only)"
+  );
+  assert.ok(route.includes("Number(rider.approved) !== 1"));
+  assert.ok(route.includes("Number(rider.suspended) === 1"));
+  assert.ok(route.includes("email_verification_required"));
+  assert.ok(route.includes("Selected Rider must verify their email"));
+});
+
+test("Revoking Rider approval or suspending them clears active assignments", () => {
+  const route = extract(
+    'if (url.pathname === "/api/admin/riders/update"',
+    "// ADMIN: RESET RIDER PASSWORD"
+  );
+  assert.ok(route.includes("approved === 0 || suspended === 1"));
+  assert.ok(route.includes("UPDATE orders SET rider_id=NULL"));
+  assert.ok(route.includes("lower(status) NOT IN ('delivered','cancelled')"));
+});
+
+test("Admin Store application approval creates a verification-required account", () => {
+  const route = extract(
+    "// ADMIN: STORE PARTNER APPLICATION REVIEW",
+    "// ADMIN MUTATIONS: authenticated and D1-backed."
+  );
+  assert.ok(route.includes("email_verification_required)"));
+  assert.ok(route.includes("SELECT ?,email,password_hash,name,phone,'store','active',1"));
+  assert.ok(route.includes('issueCustomerAuthCode(env, {'));
+  assert.ok(route.includes("requiresEmailVerification:true") || route.includes("requiresEmailVerification"));
+  assert.ok(route.includes("Store profile remains pending separate Admin approval"));
+});
