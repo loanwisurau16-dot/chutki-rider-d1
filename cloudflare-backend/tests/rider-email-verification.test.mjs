@@ -33,7 +33,8 @@ test("Legacy unverified Rider login automatically issues an OTP and respects coo
   const customerBranchStart = route.indexOf("if (customerEmailUnverified)", riderBranchStart);
   assert.ok(riderBranchStart >= 0 && customerBranchStart > riderBranchStart);
   const riderBranch = route.slice(riderBranchStart, customerBranchStart);
-  const customerBranch = route.slice(customerBranchStart);
+  const storeBranchStart = route.indexOf("if (storeEmailUnverified)", customerBranchStart);
+  const customerBranch = route.slice(customerBranchStart, storeBranchStart > customerBranchStart ? storeBranchStart : undefined);
   assert.ok(riderBranch.includes('issueCustomerAuthCode(env, user, "VERIFY_EMAIL")'));
   assert.ok(riderBranch.includes("verificationEmailSent"));
   assert.ok(riderBranch.includes("verificationRateLimited"));
@@ -139,5 +140,6 @@ test("Admin Store application approval creates a verification-required account",
   assert.ok(route.includes("SELECT ?,email,password_hash,name,phone,'store','active',1"));
   assert.ok(route.includes('issueCustomerAuthCode(env, {'));
   assert.ok(route.includes("requiresEmailVerification:true") || route.includes("requiresEmailVerification"));
-  assert.ok(route.includes("Store profile remains pending separate Admin approval"));
+  assert.ok(route.includes('storeStatus:"pending"'));
+  assert.ok(route.includes("Admin must still approve the Store profile separately"));
 });
