@@ -106,6 +106,10 @@ data class FleetUiState(
     val isProfileLoaded: Boolean = false,
     val resetMessage: String? = null,
     val isResetLoading: Boolean = false,
+    val isEmailVerificationPending: Boolean = false,
+    val pendingVerificationEmail: String = "",
+    val isEmailVerificationLoading: Boolean = false,
+    val emailVerificationMessage: String? = null,
     val savedAuthPrefs: SavedAuthPrefs = SavedAuthPrefs(),
     val isPinLocked: Boolean = false,
     val quickPinError: String? = null,
@@ -536,20 +540,119 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 authPrefs.saveLoginPreference(activeIdentifier, rememberMe)
             }.onFailure { err ->
                 sessionUnlockedInProcess = false
+                val baseMsg = err.message ?: "Sign in failed"
+                if (baseMsg.contains("verify your email", ignoreCase = true) && activeIdentifier.contains("@")) {
+                    _uiState.update {
+                        it.copy(
+                            isAuthLoading = false,
+                            authError = null,
+                            isEmailVerificationPending = true,
+                            pendingVerificationEmail = activeIdentifier,
+                            emailVerificationMessage = "Verify your email to continue. Enter the 6-digit code sent to your inbox."
+                        )
+                    }
+                    return@onFailure
+                }
                 val (locked, remaining, lockSec) = rateLimiter.recordBruteForceFailure(
                     key = "auth_login",
                     maxAttempts = 5,
                     baseLockMs = 30_000L,
                     maxLockMs = 120_000L
                 )
-                val baseMsg = err.message ?: "Sign in failed"
                 val suffix = if (locked) {
                     " Too many failed attempts — login paused for ${lockSec}s."
                 } else {
-                    " ($remaining attempts left before security cooldown)"
+                    " (${remaining} attempts left before security cooldown)"
                 }
                 _uiState.update { it.copy(isAuthLoading = false, authError = baseMsg + suffix) }
             }
+        }
+    }
+
+    fun verifyRiderEmail(email: String, code: String) {
+        val cleanEmail = email.trim().lowercase()
+        val cleanCode = code.trim()
+        if (!SecurityUtils.isValidEmail(cleanEmail)) {
+            _uiState.update { it.copy(emailVerificationMessage = "Enter a valid email address.") }
+            return
+        }
+        if (!Regex("^\\d{6}$").matches(cleanCode)) {
+            _uiState.update { it.copy(emailVerificationMessage = "Enter the 6-digit code from your email.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isEmailVerificationLoading = true, emailVerificationMessage = null) }
+            repo.verifyRiderEmail(cleanEmail, cleanCode)
+                .onSuccess { user ->
+                    sessionUnlockedInProcess = true
+                    authPrefs.saveLoginPreference(cleanEmail, true, user.displayName)
+                    _uiState.update {
+                        it.copy(
+                            isEmailVerificationLoading = false,
+                            isEmailVerificationPending = false,
+                            pendingVerificationEmail = "",
+                            emailVerificationMessage = null,
+                            authError = null
+                        )
+                    }
+                    showToast("Email verified. Rider sign-in completed.", ToastType.SUCCESS)
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isEmailVerificationLoading = false,
+                            emailVerificationMessage = err.message ?: "Email verification failed. Check the code and retry."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun resendRiderVerificationEmail(email: String) {
+        val cleanEmail = email.trim().lowercase()
+        if (!SecurityUtils.isValidEmail(cleanEmail)) {
+            _uiState.update { it.copy(emailVerificationMessage = "Enter a valid email address.") }
+            return
+        }
+        val cooldown = rateLimiter.checkCooldown("rider_email_verification", 60_000L)
+        if (!cooldown.allowed) {
+            _uiState.update { it.copy(emailVerificationMessage = cooldown.reason) }
+            return
+        }
+        rateLimiter.recordAction("rider_email_verification")
+        viewModelScope.launch {
+            _uiState.update { it.copy(isEmailVerificationLoading = true, emailVerificationMessage = null) }
+            repo.resendRiderVerificationEmail(cleanEmail)
+                .onSuccess { sent ->
+                    _uiState.update {
+                        it.copy(
+                            isEmailVerificationLoading = false,
+                            emailVerificationMessage = if (sent) {
+                                "A new code was sent. Check your inbox and spam folder."
+                            } else {
+                                "A code was recently requested or the account is already verified. Check your inbox or retry after one minute."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isEmailVerificationLoading = false,
+                            emailVerificationMessage = err.message ?: "Could not resend verification email."
+                        )
+                    }
+                }
+        }
+    }
+
+    fun dismissRiderEmailVerification() {
+        _uiState.update {
+            it.copy(
+                isEmailVerificationPending = false,
+                pendingVerificationEmail = "",
+                emailVerificationMessage = null
+            )
         }
     }
 
@@ -664,9 +767,25 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     password = password,
                     acceptedSettings = currentSettings
                 )
-                result.onSuccess {
+                result.onSuccess { registration ->
                     authPrefs.saveLoginPreference(email, true, name)
                     authPrefs.linkPhoneToEmail(phone, email, name)
+                    if (registration.requiresEmailVerification) {
+                        sessionUnlockedInProcess = false
+                        _uiState.update {
+                            it.copy(
+                                isAuthLoading = false,
+                                authError = null,
+                                isEmailVerificationPending = true,
+                                pendingVerificationEmail = email.trim().lowercase(),
+                                emailVerificationMessage = if (registration.verificationEmailSent) {
+                                    "Verification code sent. Check your email inbox and spam folder."
+                                } else {
+                                    "Account created, but the verification email could not be sent. Tap Resend Code."
+                                }
+                            )
+                        }
+                    }
                 }.onFailure { err ->
                     sessionUnlockedInProcess = false
                     _uiState.update { it.copy(isAuthLoading = false, authError = err.message ?: "Registration failed") }
