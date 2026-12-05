@@ -721,8 +721,8 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(authError = regCooldown.reason) }
             return
         }
-        if (name.isBlank() || email.isBlank() || vehicle.isBlank() || password.length < 6) {
-            _uiState.update { it.copy(authError = "Complete all fields (password min 6 chars).") }
+        if (name.isBlank() || email.isBlank() || vehicle.isBlank() || password.length < 10) {
+            _uiState.update { it.copy(authError = "Complete all fields (password must be at least 10 characters).") }
             return
         }
         if (SecurityShield.isWeakPassword(password)) {
