@@ -1,3 +1,4 @@
+import { connect } from "cloudflare:sockets";
 const encoder = new TextEncoder();
 
 function b64(bytes) {
@@ -25,6 +26,267 @@ async function hashPassword(password, salt) {
   }, key, 256);
 
   return new Uint8Array(bits);
+}
+
+
+async function sha256TokenHash(secret, value) {
+  const key = await crypto.subtle.importKey(
+    "raw", encoder.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false, ["sign"]
+  );
+  const digest = await crypto.subtle.sign("HMAC", key, encoder.encode(value));
+  return b64(new Uint8Array(digest));
+}
+function constantTimeTextEqual(a, b) {
+  const left = String(a || ""), right = String(b || "");
+  if (left.length !== right.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < left.length; i++) mismatch |= left.charCodeAt(i) ^ right.charCodeAt(i);
+  return mismatch === 0;
+}
+function randomSixDigitCode() {
+  return String(crypto.getRandomValues(new Uint32Array(1))[0] % 1000000).padStart(6, "0");
+}
+function smtpBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+async function readSmtpReply(reader, state) {
+  const lines = [];
+  while (true) {
+    const index = state.buffer.indexOf("\r\n");
+    if (index >= 0) {
+      const line = state.buffer.slice(0, index);
+      state.buffer = state.buffer.slice(index + 2);
+      lines.push(line);
+      if (/^\d{3} /.test(line)) return { code: Number(line.slice(0, 3)), lines };
+      continue;
+    }
+    const chunk = await reader.read();
+    if (chunk.done) throw new Error("smtp_connection_closed");
+    state.buffer += state.decoder.decode(chunk.value, { stream: true });
+  }
+}
+async function sendGmailEmail(env, recipient, subject, plainText) {
+  const username = String(env.GMAIL_SMTP_USER || "").trim();
+  const password = String(env.GMAIL_SMTP_APP_PASSWORD || "").replace(/\s+/g, "");
+  const to = String(recipient || "").trim();
+  if (!username || !password || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(username) ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) throw new Error("email_configuration_missing");
+
+  let socket, reader, writer;
+  try {
+    // Gmail supports implicit TLS on 465. Use AUTH LOGIN rather than the
+    // previous 587/STARTTLS + AUTH PLAIN path.
+    socket = connect({ hostname: "smtp.gmail.com", port: 465 }, { secureTransport: "on" });
+    reader = socket.readable.getReader();
+    writer = socket.writable.getWriter();
+    const state = { buffer: "", decoder: new TextDecoder() };
+    const expectReply = async (codes) => {
+      const result = await readSmtpReply(reader, state);
+      if (!codes.includes(result.code)) throw new Error("smtp_reply_" + result.code);
+      return result;
+    };
+    const command = async (value, codes) => {
+      await writer.write(encoder.encode(value + "\r\n"));
+      return expectReply(codes);
+    };
+
+    await expectReply([220]);
+    const hello = await command("EHLO chutki-api.workers.dev", [250]);
+    if (!hello.lines.some(line => /AUTH\b/i.test(line))) throw new Error("smtp_auth_not_advertised");
+    await command("AUTH LOGIN", [334]);
+    await command(smtpBase64(encoder.encode(username)), [334]);
+    await command(smtpBase64(encoder.encode(password)), [235]);
+    await command("MAIL FROM:<" + username + ">", [250]);
+    await command("RCPT TO:<" + to + ">", [250, 251]);
+    await command("DATA", [354]);
+
+    const safeSubject = String(subject || "Chutki notification").replace(/[\r\n]+/g, " ").slice(0, 180);
+    const encodedSubject = smtpBase64(encoder.encode(safeSubject));
+    const bodyBase64 = smtpBase64(encoder.encode(String(plainText || "")));
+    const wrappedBody = (bodyBase64.match(/.{1,76}/g) || [""]).join("\r\n");
+    const message = [
+      "From: Chutki <" + username + ">",
+      "To: " + to,
+      "Subject: =?UTF-8?B?" + encodedSubject + "?=",
+      "Date: " + new Date().toUTCString(),
+      "Message-ID: <" + crypto.randomUUID() + "@chutki-api.workers.dev>",
+      "MIME-Version: 1.0",
+      "Content-Type: text/plain; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrappedBody,
+      ""
+    ].join("\r\n");
+    await writer.write(encoder.encode(message + ".\r\n"));
+    await expectReply([250]);
+    try {
+      await writer.write(encoder.encode("QUIT\r\n"));
+      await expectReply([221]);
+    } catch {
+      // Gmail has already accepted the message after DATA returned 250.
+    }
+    return true;
+  } finally {
+    try { reader?.releaseLock(); } catch {}
+    try { writer?.releaseLock(); } catch {}
+    try { await socket?.close(); } catch {}
+  }
+}
+async function issueCustomerAuthCode(env, account, purpose) {
+  const nowMs = Date.now(), now = new Date(nowMs).toISOString();
+  const oneHourAgo = new Date(nowMs - 60 * 60 * 1000).toISOString();
+  const oneMinuteAgo = new Date(nowMs - 60 * 1000).toISOString();
+  const count = await env.DB.prepare(
+    "SELECT COUNT(*) AS total FROM customer_auth_tokens WHERE user_id=? AND purpose=? AND created_at>=?"
+  ).bind(account.id, purpose, oneHourAgo).first();
+  if (Number(count?.total || 0) >= 5) return { sent: false, limited: true };
+  const recent = await env.DB.prepare(
+    "SELECT id FROM customer_auth_tokens WHERE user_id=? AND purpose=? AND created_at>=? ORDER BY created_at DESC LIMIT 1"
+  ).bind(account.id, purpose, oneMinuteAgo).first();
+  if (recent) return { sent: false, limited: true };
+
+  const code = randomSixDigitCode(), tokenId = crypto.randomUUID();
+  const tokenHash = await sha256TokenHash(env.JWT_SECRET, account.id + ":" + purpose + ":" + code);
+  const expiresAt = new Date(nowMs + 10 * 60 * 1000).toISOString();
+  await env.DB.prepare(
+    "INSERT INTO customer_auth_tokens(id,user_id,purpose,token_hash,expires_at,created_at,attempts) VALUES(?,?,?,?,?,?,0)"
+  ).bind(tokenId, account.id, purpose, tokenHash, expiresAt, now).run();
+
+  const isVerification = purpose === "VERIFY_EMAIL";
+  const subject = isVerification ? "Verify your Chutki email" : "Reset your Chutki password";
+  const text = isVerification
+    ? "Your Chutki email verification code is " + code + ".\n\nThis code expires in 10 minutes. Never share it with anyone."
+    : "Your Chutki password reset code is " + code + ".\n\nThis code expires in 10 minutes. If you did not request a password reset, ignore this email. Never share this code.";
+  try {
+    await sendGmailEmail(env, account.email, subject, text);
+  } catch (error) {
+    const smtpReason = String(error?.message || "unknown_error");
+    const safeReason = /^(email_configuration_missing|smtp_[a-z0-9_]+)$/.test(smtpReason)
+      ? smtpReason
+      : "smtp_transport_error";
+    console.error("chutki_customer_auth_email_delivery_failed", {
+      purpose,
+      reason: safeReason
+    });
+    await env.DB.prepare("DELETE FROM customer_auth_tokens WHERE id=?")
+      .bind(tokenId).run();
+    throw new Error("email_delivery_failed");
+  }
+  try {
+    await env.DB.prepare(
+      "UPDATE customer_auth_tokens SET used_at=? WHERE user_id=? AND purpose=? AND id<>? AND used_at IS NULL"
+    ).bind(now, account.id, purpose, tokenId).run();
+  } catch {
+    // The newly sent OTP remains valid; it is the newest token and supersedes older codes.
+  }
+  return { sent: true, limited: false };
+}
+async function verifyCustomerAuthCode(env, userId, purpose, code) {
+  const row = await env.DB.prepare(
+    "SELECT id,token_hash,expires_at,attempts FROM customer_auth_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL ORDER BY created_at DESC LIMIT 1"
+  ).bind(userId, purpose).first();
+  if (!row) return null;
+  const now = new Date().toISOString();
+  if (Date.parse(row.expires_at) <= Date.now() || Number(row.attempts || 0) >= 5) {
+    await env.DB.prepare("UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND used_at IS NULL")
+      .bind(now, row.id).run();
+    return null;
+  }
+  const expected = await sha256TokenHash(env.JWT_SECRET, userId + ":" + purpose + ":" + code);
+  if (!constantTimeTextEqual(expected, row.token_hash)) {
+    await env.DB.prepare(
+      "UPDATE customer_auth_tokens SET attempts=attempts+1, used_at=CASE WHEN attempts+1>=5 THEN ? ELSE used_at END WHERE id=? AND used_at IS NULL"
+    ).bind(now, row.id).run();
+    return null;
+  }
+  return row;
+}
+
+
+async function applyVerifiedCustomerReferral(env, userId, customerName) {
+  try {
+    const profilePath = "customer/" + userId + "/profile";
+    const profileRow = await env.DB.prepare(
+      "SELECT value_json FROM admin_documents WHERE path=? LIMIT 1"
+    ).bind(profilePath).first();
+    const profile = profileRow?.value_json ? JSON.parse(profileRow.value_json) : {};
+    const referralCode = String(profile.referredBy || "").trim().toUpperCase();
+    if (!referralCode) return false;
+
+    const allowRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowReferrals'").first();
+    let allow = true;
+    try { if (allowRow) allow = JSON.parse(allowRow.value) !== false; } catch {}
+    if (!allow) return false;
+
+    const referrer = await env.DB.prepare(
+      "SELECT path FROM admin_documents WHERE path LIKE 'customer/%/profile' AND json_extract(value_json,'$.referralCode')=? LIMIT 1"
+    ).bind(referralCode).first();
+    if (!referrer?.path) return false;
+    const referrerId = String(referrer.path).split("/")[1];
+    if (!referrerId || referrerId === userId) return false;
+
+    const loadBonus = async (key) => {
+      const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key=?").bind(key).first();
+      try {
+        const amount = Number(JSON.parse(row?.value || "25"));
+        return Number.isFinite(amount) ? Math.max(0, Math.round(amount * 100)) : 2500;
+      } catch { return 2500; }
+    };
+    const [referrerBonus, refereeBonus] = await Promise.all([
+      loadBonus("referrerBonus"), loadBonus("refereeBonus")
+    ]);
+    if (referrerBonus <= 0 && refereeBonus <= 0) return false;
+
+    const now = new Date().toISOString();
+    const rewardId = crypto.randomUUID();
+    const rewardPath = "referral_rewards/" + userId;
+    const rewardValue = JSON.stringify({
+      id: rewardId, referrerId, refereeId: userId,
+      referrerBonusPaise: referrerBonus, refereeBonusPaise: refereeBonus,
+      createdAt: now, creditedAfterEmailVerification: true
+    });
+    const batch = [
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
+      ).bind(rewardPath, rewardValue, userId, now, now)
+    ];
+    const rewardExists = "EXISTS (SELECT 1 FROM admin_documents WHERE path=? AND json_extract(value_json,'$.id')=?)";
+
+    if (refereeBonus > 0) {
+      batch.push(env.DB.prepare(
+        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND " + rewardExists
+      ).bind(refereeBonus, now, userId, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,? WHERE " + rewardExists
+      ).bind(crypto.randomUUID(), userId, refereeBonus, referrerId, userId, now, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND " + rewardExists
+      ).bind(refereeBonus / 100, now, profilePath, rewardPath, rewardId));
+    }
+    if (referrerBonus > 0) {
+      batch.push(env.DB.prepare(
+        "UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=? AND " + rewardExists
+      ).bind(referrerBonus, now, referrerId, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,?,'REFERRAL',?,?,? WHERE " + rewardExists
+      ).bind(crypto.randomUUID(), referrerId, referrerBonus, "Referral bonus for " + String(customerName || "Customer"), userId, userId, now, rewardPath, rewardId));
+      batch.push(env.DB.prepare(
+        "UPDATE admin_documents SET value_json=json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),updated_at=? WHERE path=? AND " + rewardExists
+      ).bind(referrerBonus / 100, now, referrer.path, rewardPath, rewardId));
+    }
+    batch.push(env.DB.prepare(
+      "UPDATE admin_documents SET value_json=json_set(value_json,'$.referralPending',false),updated_at=? WHERE path=? AND " + rewardExists
+    ).bind(now, profilePath, rewardPath, rewardId));
+
+    const results = await env.DB.batch(batch);
+    return Number(results?.[0]?.meta?.changes || 0) === 1;
+  } catch {
+    return false;
+  }
 }
 
 async function makeToken(user, secret) {
@@ -569,24 +831,28 @@ export default {
         const profile = {name,email,phone:phone||"",address,lat,lng,
           locationLink:String(body.locationLink||"").slice(0,500),
           referralCode:myReferralCode,referredBy,
-          walletBalance:refereeBonus/100,blocked:false,createdAt:Date.now()};
-        const token = await makeToken({id,email,name,role:"customer",token_version:0},env.JWT_SECRET);
+          walletBalance:0,referralPending:Boolean(referrerId),blocked:false,createdAt:Date.now()};
         const registrationBatch=[
           env.DB.prepare(`INSERT INTO users
-            (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude)
-            VALUES(?,?,?,?,?,'customer','active',?,?)`).bind(id,email,storedHash,name,phone||null,lat,lng),
-          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,refereeBonus,now),
+            (id,email,password_hash,name,phone,role,status,current_latitude,current_longitude,email_verified_at,email_verification_required)
+            VALUES(?,?,?,?,?,'customer','active',?,?,NULL,1)`).bind(id,email,storedHash,name,phone||null,lat,lng),
+          env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) VALUES(?,?,?)").bind(id,0,now),
           env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("customer/"+id+"/profile",JSON.stringify(profile),id,now,now)
         ];
-        if(refereeBonus>0) registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Welcome referral bonus','REFERRAL',?,?,?)").bind(crypto.randomUUID(),id,refereeBonus,referrerId,id,now));
-        if(referrerId && referrerBonus>0) {
-          registrationBatch.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(referrerBonus,now,referrerId));
-          registrationBatch.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,?,'REFERRAL',?,?,?)").bind(crypto.randomUUID(),referrerId,referrerBonus,"Referral bonus for "+name,id,id,now));
-          registrationBatch.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)").bind("referral_rewards/"+id,JSON.stringify({referrerId,refereeId:id,referrerBonusPaise:referrerBonus,refereeBonusPaise:refereeBonus,createdAt:now}),id,now,now));
-        }
         await env.DB.batch(registrationBatch);
-        return response({success:true,message:"Customer registered successfully",token,expiresIn:7200,
-          user:{id,uid:id,email,name,role:"customer"},userId:id},201);
+        let verificationEmailSent = false;
+        try {
+          const issued = await issueCustomerAuthCode(env, {id,email,name}, "VERIFY_EMAIL");
+          verificationEmailSent = Boolean(issued.sent);
+        } catch {
+          verificationEmailSent = false;
+        }
+        return response({
+          success:true,requiresEmailVerification:true,verificationEmailSent,email,
+          message:verificationEmailSent
+            ? "Verification code sent to your email."
+            : "Account created, but the verification email could not be sent. Use resend code."
+        },201);
 
       } catch (error) {
         if (error.message && error.message.toLowerCase().includes("unique")) {
@@ -616,7 +882,7 @@ export default {
         }
 
         const user = await env.DB.prepare(`
-          SELECT id, email, password_hash, name, role, status, token_version
+          SELECT id, email, password_hash, name, role, status, token_version, email_verification_required
           FROM users WHERE email = ?
         `).bind(email).first();
 
@@ -646,6 +912,12 @@ export default {
         if (difference !== 0) {
           return response({ success: false, message: "Invalid credentials" }, 401);
         }
+        if (user.role === "customer" && Number(user.email_verification_required || 0) === 1) {
+          return response({
+            success:false,code:"EMAIL_VERIFICATION_REQUIRED",
+            message:"Verify your email address before signing in.",email:user.email
+          },403);
+        }
 
         const token = await makeToken(user, env.JWT_SECRET);
         if (user.role === "customer") {
@@ -667,6 +939,107 @@ export default {
 
       } catch {
         return response({ success: false, message: "Login failed" }, 500);
+      }
+    }
+
+
+    // CUSTOMER EMAIL VERIFICATION AND PASSWORD RESET OTP ROUTES
+    if (url.pathname === "/api/auth/resend-verification" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          const account = await env.DB.prepare(
+            "SELECT id,email,name FROM users WHERE lower(email)=? AND role='customer' AND status='active' AND email_verification_required=1 LIMIT 1"
+          ).bind(email).first();
+          if (account) {
+            try { await issueCustomerAuthCode(env, account, "VERIFY_EMAIL"); } catch {}
+          }
+        }
+        return response({success:true,message:"If this account needs verification, a code has been sent."});
+      } catch {
+        return response({success:false,message:"Could not process verification request."},500);
+      }
+    }
+
+    if (url.pathname === "/api/auth/verify-email" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        const otp = String(body.code || "").trim();
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(otp)) {
+          return response({success:false,message:"Enter the email address and 6-digit code."},400);
+        }
+        const account = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version,email_verification_required FROM users WHERE lower(email)=? AND role='customer' LIMIT 1"
+        ).bind(email).first();
+        if (!account || account.status !== "active" || Number(account.email_verification_required || 0) !== 1) {
+          return response({success:false,message:"The verification code is invalid or expired."},400);
+        }
+        const authCode = await verifyCustomerAuthCode(env, account.id, "VERIFY_EMAIL", otp);
+        if (!authCode) return response({success:false,message:"The verification code is invalid or expired."},400);
+        const now = new Date().toISOString();
+        const results = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at IS NULL AND expires_at>? AND attempts<5"
+          ).bind(now, authCode.id, account.id, authCode.token_hash, now),
+          env.DB.prepare(
+            "UPDATE users SET email_verified_at=?,email_verification_required=0 WHERE id=? AND role='customer' AND status='active' AND EXISTS (SELECT 1 FROM customer_auth_tokens WHERE id=? AND user_id=? AND purpose='VERIFY_EMAIL' AND token_hash=? AND used_at=?)"
+          ).bind(now, account.id, authCode.id, account.id, authCode.token_hash, now)
+        ]);
+        if (Number(results?.[0]?.meta?.changes || 0) !== 1 ||
+            Number(results?.[1]?.meta?.changes || 0) !== 1) {
+          return response({success:false,message:"The verification code is invalid or expired."},400);
+        }
+        const verifiedUser = await env.DB.prepare(
+          "SELECT id,email,name,role,status,token_version FROM users WHERE id=? LIMIT 1"
+        ).bind(account.id).first();
+        await applyVerifiedCustomerReferral(env, account.id, verifiedUser.name);
+        const token = await makeToken(verifiedUser, env.JWT_SECRET);
+        return response({
+          success:true,token,expiresIn:7200,
+          user:{id:verifiedUser.id,uid:verifiedUser.id,email:verifiedUser.email,name:verifiedUser.name,role:"customer"}
+        });
+      } catch {
+        return response({success:false,message:"Email verification could not be completed."},500);
+      }
+    }
+
+    if (url.pathname === "/api/auth/reset-password" && request.method === "POST") {
+      try {
+        const body = await request.json().catch(() => ({}));
+        const email = String(body.email || "").trim().toLowerCase();
+        const otp = String(body.code || "").trim();
+        const newPassword = String(body.newPassword || "");
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !/^\d{6}$/.test(otp) ||
+            newPassword.length < 10 || newPassword.length > 128) {
+          return response({success:false,message:"Enter a valid email, 6-digit code and password of at least 10 characters."},400);
+        }
+        const account = await env.DB.prepare(
+          "SELECT id FROM users WHERE lower(email)=? AND role='customer' AND status='active' LIMIT 1"
+        ).bind(email).first();
+        if (!account) return response({success:false,message:"The reset code is invalid or expired."},400);
+        const authCode = await verifyCustomerAuthCode(env, account.id, "RESET_PASSWORD", otp);
+        if (!authCode) return response({success:false,message:"The reset code is invalid or expired."},400);
+
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        const passwordHash = b64(salt) + ":" + b64(await hashPassword(newPassword, salt));
+        const now = new Date().toISOString();
+        const results = await env.DB.batch([
+          env.DB.prepare(
+            "UPDATE customer_auth_tokens SET used_at=? WHERE id=? AND user_id=? AND purpose='RESET_PASSWORD' AND token_hash=? AND used_at IS NULL AND expires_at>? AND attempts<5"
+          ).bind(now, authCode.id, account.id, authCode.token_hash, now),
+          env.DB.prepare(
+            "UPDATE users SET password_hash=?,token_version=COALESCE(token_version,0)+1 WHERE id=? AND role='customer' AND EXISTS (SELECT 1 FROM customer_auth_tokens WHERE id=? AND user_id=? AND purpose='RESET_PASSWORD' AND token_hash=? AND used_at=?)"
+          ).bind(passwordHash, account.id, authCode.id, account.id, authCode.token_hash, now)
+        ]);
+        if (Number(results?.[0]?.meta?.changes || 0) !== 1 ||
+            Number(results?.[1]?.meta?.changes || 0) !== 1) {
+          return response({success:false,message:"The reset code is invalid or expired."},400);
+        }
+        return response({success:true,message:"Password reset successfully. Sign in with your new password."});
+      } catch {
+        return response({success:false,message:"Password could not be reset."},500);
       }
     }
 
@@ -769,8 +1142,7 @@ export default {
       }
     }
 
-    // RIDER PASSWORD RESET REQUEST: log a support ticket without revealing whether
-    // an email exists. Admin verifies the rider offline before resetting credentials.
+    // RIDER PASSWORD RESET REQUEST: Customer OTP reset; preserve Admin verification for Rider and Store.
     if (url.pathname === "/api/auth/forgot-password" && request.method === "POST") {
       try {
         const body = await request.json();
@@ -781,51 +1153,31 @@ export default {
         const account = await env.DB.prepare(
           "SELECT id, name, phone, role FROM users WHERE lower(email) = ? AND role IN ('customer','rider','store') LIMIT 1"
         ).bind(email).first();
+
         if (account?.role === "customer") {
-          const now = new Date().toISOString();
-          const cooldownSince = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-          const recentRequest = await env.DB.prepare(`
-            SELECT path FROM admin_documents
-            WHERE path LIKE 'feedbacks/%'
-              AND value_json LIKE ?
-              AND updated_at >= ?
-            LIMIT 1
-          `).bind('%"uid":"' + account.id + '"%', cooldownSince).first();
-          if (!recentRequest) {
-            const id = crypto.randomUUID();
-            const value = {
-              id, uid: account.id, role: "CUSTOMER", name: account.name || "Customer",
-              phone: account.phone || "", subject: "Password reset request",
-              message: "Customer requested password reset. Verify identity before Admin credential reset.",
-              status: "OPEN", adminReply: "", createdAt: now, updatedAt: now
-            };
-            await env.DB.prepare(
-              "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
-            ).bind("feedbacks/" + id, JSON.stringify(value), account.id, now, now).run();
-          }
+          try { await issueCustomerAuthCode(env, {id:account.id,email,name:account.name}, "RESET_PASSWORD"); } catch {}
         } else if (account?.role === "rider") {
-          await env.DB.prepare(`
-            INSERT INTO rider_feedback
-              (id, rider_id, name, phone, subject, message, status, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'open', CURRENT_TIMESTAMP)
-          `).bind(
+          await env.DB.prepare(
+            "INSERT INTO rider_feedback (id,rider_id,name,phone,subject,message,status,created_at) VALUES(?,?,?,?,?,?,'open',CURRENT_TIMESTAMP)"
+          ).bind(
             crypto.randomUUID(), account.id, account.name || "Rider", account.phone || "",
             "Password reset request", "Rider requested password reset. Verify identity before Admin reset."
           ).run();
         } else if (account?.role === "store") {
           const id = crypto.randomUUID(), now = new Date().toISOString();
-          const value = { id, uid: account.id, role: "STORE", name: account.name || "Store", phone: account.phone || "",
-            subject: "Password reset request", message: "Store owner requested password reset. Verify identity before Admin reset.",
-            status: "OPEN", adminReply: "", createdAt: now, updatedAt: now };
-          await env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
-            .bind("feedbacks/" + id, JSON.stringify(value), account.id, now, now).run();
+          const value = {id,uid:account.id,role:"STORE",name:account.name||"Store",phone:account.phone||"",
+            subject:"Password reset request",message:"Store owner requested password reset. Verify identity before Admin reset.",
+            status:"OPEN",adminReply:"",createdAt:now,updatedAt:now};
+          await env.DB.prepare(
+            "INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)"
+          ).bind("feedbacks/"+id,JSON.stringify(value),account.id,now,now).run();
         }
         return response({
-          success: true,
-          message: "If an eligible account exists, a password reset request has been submitted to Admin support."
+          success:true,
+          message:"If an eligible Customer account exists, a password reset code has been sent."
         });
-      } catch (error) {
-        return response({ success: false, message: "Could not submit password reset request." }, 500);
+      } catch {
+        return response({ success: false, message: "Could not process password reset request." }, 500);
       }
     }
 
