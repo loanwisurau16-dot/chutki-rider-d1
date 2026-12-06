@@ -23,7 +23,8 @@ object AppUpdateChecker {
         Thread {
             var connection: HttpURLConnection? = null
             try {
-                val url = URL(manifestUrl + if (manifestUrl.contains("?")) "&" else "?" + "ts=" + System.currentTimeMillis())
+                val separator = if (manifestUrl.contains("?")) "&" else "?"
+                val url = URL(manifestUrl + separator + "ts=" + System.currentTimeMillis())
                 connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = CONNECT_TIMEOUT_MS
