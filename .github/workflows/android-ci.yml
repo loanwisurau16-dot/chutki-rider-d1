@@ -57,6 +57,25 @@ jobs:
           console.log('Rider Worker route, payload, account-bound refresh and GPS telemetry contracts: PASS');
           NODE
 
+      - name: Verify Store arrival pickup-code visibility contract
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const policy = fs.readFileSync('app/src/main/java/com/example/data/PickupCodeAccessPolicy.kt', 'utf8');
+          const screen = fs.readFileSync('app/src/main/java/com/example/ui/screens/ActiveTripsScreen.kt', 'utf8');
+          const model = fs.readFileSync('app/src/main/java/com/example/data/Models.kt', 'utf8');
+          const tests = fs.readFileSync('app/src/test/java/com/example/ExampleUnitTest.kt', 'utf8');
+          assert.ok(screen.includes('PickupCodeAccessPolicy.visibleCode'), 'Rider stop card must use tested pickup-code visibility policy');
+          for (const token of ['order.riderAccepted != true', 'distanceToStoreKm > 0.15', 'order.readyForPickup']) {
+            assert.ok(policy.includes(token), 'Pickup code policy is missing guard: '+token);
+          }
+          assert.ok(screen.includes('COLLECT ORDER #'), 'Rider must see exact order identity at each Store stop');
+          assert.ok(model.includes('val pickupOtp: String? = null') && model.includes('val riderAccepted: Boolean? = null'), 'Rider model must map code and accepted state from the Worker sync');
+          assert.ok(tests.includes('pickupCodeAppearsOnlyForAcceptedReadyOrderAtCurrentStore'), 'Rider pickup visibility unit tests are missing');
+          console.log('Rider acceptance, Ready, Store arrival, code and order identity contract: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
       - name: Generate CI-only debug keystore

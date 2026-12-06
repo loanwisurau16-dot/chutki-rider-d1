@@ -82,6 +82,7 @@ import com.example.data.RiderEarningsCalculator
 import com.example.data.SecurityUtils
 import com.example.data.StoreInfo
 import com.example.data.StoreStop
+import com.example.data.PickupCodeAccessPolicy
 import com.example.data.TripGroup
 import com.example.location.RiderLocationForegroundService
 import com.example.location.RiderMapsNavigator
@@ -681,8 +682,17 @@ private fun ActiveMultiStoreTripCard(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 storeStops.forEachIndexed { idx, stop ->
                     val isCurrent = !allStoresPickedUp && idx == currentActiveIndex
-                    // Pickup codes are store-issued and must never be derived or displayed from order data.
-                    val stopPickupCode: String? = null
+                    val isReadyForPickup = SecurityUtils.isOrderReadyForPickup(stop.order)
+                    val riderToThisStoreKm = SecurityUtils.calculateDistanceKm(
+                        riderLat, riderLng, stop.store.lat, stop.store.lng
+                    )
+                    // The Worker only sends plaintext for accepted, Ready orders while live GPS
+                    // is fresh/accurate and within 150m. Keep the UI geofence as a second guard.
+                    val stopPickupCode = PickupCodeAccessPolicy.visibleCode(
+                        order = stop.order,
+                        isCurrentStore = isCurrent,
+                        distanceToStoreKm = riderToThisStoreKm
+                    )
                     when {
                         stop.isPickedUp -> {
                             Box(
@@ -721,7 +731,6 @@ private fun ActiveMultiStoreTripCard(
                         }
                         isCurrent -> {
                             val itemsText = stop.order.items.joinToString(", ") { "${it.qty}× ${it.name}" }
-                            val isReadyForPickup = SecurityUtils.isOrderReadyForPickup(stop.order)
                             val prepStatusLabel = SecurityUtils.formatOrderPrepStatus(stop.order)
 
                             Column(
@@ -758,6 +767,13 @@ private fun ActiveMultiStoreTripCard(
                                 Spacer(Modifier.height(6.dp))
                                 Text(stop.store.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                 Text(stop.store.address, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                                Text(
+                                    text = "COLLECT ORDER #${stop.order.orderId.takeLast(6)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SkyInfo,
+                                    modifier = Modifier.testTag("store_stop_order_id_${stop.order.orderId}")
+                                )
 
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -865,7 +881,7 @@ private fun ActiveMultiStoreTripCard(
                                         }
                                         Spacer(Modifier.height(4.dp))
                                         Text(
-                                            text = "Show this 4-digit Pickup Code at store counter. Confirming pickup locks cancellation.",
+                                            text = "Match this code to Order #${stop.order.orderId.takeLast(6)} and show it to Store staff. Pickup verification locks cancellation.",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = Color(0xFFBAE6FD)
                                         )
@@ -880,7 +896,18 @@ private fun ActiveMultiStoreTripCard(
                                             .padding(10.dp)
                                     ) {
                                         Text(
-                                            text = "Ask Storekeeper for the 4-Digit Protected Pickup OTP when collecting bag.",
+                                            text = when {
+                                                stop.order.riderAccepted != true ->
+                                                    "Accept this assigned order first. The pickup code stays hidden before Rider acceptance."
+                                                !isReadyForPickup ->
+                                                    "Store has accepted your order, but is still packing it. Code unlocks after Ready."
+                                                riderToThisStoreKm == null ->
+                                                    "Waiting for a valid live GPS fix at the Store."
+                                                riderToThisStoreKm > 0.15 ->
+                                                    "Pickup code unlocks automatically within 150 metres of this Store."
+                                                else ->
+                                                    "At Store geofence. Waiting for a fresh, accurate GPS sync to unlock the code."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = FontWeight.Bold,
                                             color = Color(0xFF7DD3FC)
