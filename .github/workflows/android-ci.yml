@@ -101,6 +101,66 @@ jobs:
       - name: Build debug APK
         if: always()
         run: gradle --no-daemon assembleDebug
+
+      - name: Verify Rider APK package, version and signing identity
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT=""
+          for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" /usr/local/lib/android/sdk /opt/android-sdk; do
+            if [ -n "$candidate" ] && [ -d "$candidate/build-tools" ]; then SDK_ROOT="$candidate"; break; fi
+          done
+          test -n "$SDK_ROOT" || { echo "Android SDK build-tools were not found"; exit 1; }
+          APKSIGNER="$(find "$SDK_ROOT/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          AAPT="$(find "$SDK_ROOT/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          test -x "$APKSIGNER" && test -x "$AAPT"
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          KEY_SHA256="$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | awk -F': ' '/SHA256:/{gsub(/:/,"",$2); print tolower($2); exit}')"
+          APK_SHA256="$("$APKSIGNER" verify --print-certs "$APK" | awk -F': ' '/Signer #1 certificate SHA-256 digest:/{gsub(/:/,"",$2); print tolower($2); exit}')"
+          test -n "$KEY_SHA256" && test "$KEY_SHA256" = "$APK_SHA256" || { echo "Rider APK signing certificate does not match cached key"; exit 1; }
+          BADGING_ALL="$("$AAPT" dump badging "$APK")"
+          BADGING="${BADGING_ALL%%
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chutki-rider-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Prepare direct-download APK and update manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Chutki-Rider.apk
+          cat > update.json <<EOF
+          {
+            "app": "rider",
+            "packageName": "com.aistudio.gossaigaonfleet.rx7k2m",
+            "versionCode": ${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
+            "downloadUrl": "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/Chutki-Rider.apk",
+            "releaseNotes": "Chutki Rider app update",
+            "forceUpdate": false
+          }
+          EOF
+      - name: Publish Rider APK release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rider-v${{ github.run_number }}
+          name: Chutki Rider v1.1.${{ github.run_number }}
+          make_latest: true
+          files: |
+            Chutki-Rider.apk
+            update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+\n'*}"
+          echo "$BADGING"
+          echo "$BADGING" | grep -F "name='com.aistudio.gossaigaonfleet.rx7k2m'" >/dev/null
+          echo "$BADGING" | grep -F "versionCode='$GITHUB_RUN_NUMBER'" >/dev/null
+          echo "Rider package/version/signature verification: PASS"
+
       - name: Upload debug APK
         if: always()
         uses: actions/upload-artifact@v4
