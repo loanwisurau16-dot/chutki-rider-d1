@@ -739,19 +739,14 @@ class CloudflareFleetRepository(context: Context) {
         speedKmh: Int? = null,
         bearing: Int? = null,
         batteryPct: Int? = null
-    ) {
+    ): Boolean {
         val payload = JSONObject()
-            .put("uid", uid)
-            .put("lat", lat)
-            .put("lng", lng)
-            .put("online", online)
             .put("latitude", lat)
             .put("longitude", lng)
         if (accuracy != null) payload.put("accuracy", accuracy)
-        if (speedKmh != null) payload.put("speedKmh", speedKmh)
-        if (bearing != null) payload.put("bearing", bearing)
-        if (batteryPct != null) payload.put("batteryPct", batteryPct)
-        runCatching { engine.requestJson("POST", "/api/rider/location", payload) }
+        val result = engine.requestJson("POST", "/api/rider/location", payload)
+        engine.backendConnected.value = result.isSuccess
+        result.isSuccess
     }
 
     suspend fun updateOrderLocationAndTrail(
@@ -760,7 +755,7 @@ class CloudflareFleetRepository(context: Context) {
         lng: Double,
         accuracy: Int?,
         saveTrail: Boolean
-    ) {
+    ): Boolean {
         val payload = JSONObject()
             .put("lat", lat)
             .put("lng", lng)
@@ -768,7 +763,9 @@ class CloudflareFleetRepository(context: Context) {
             .put("timestamp", System.currentTimeMillis())
         if (accuracy != null) payload.put("accuracy", accuracy)
         val encodedId = URLEncoder.encode(orderId, "UTF-8")
-        runCatching { engine.requestJson("POST", "/api/orders/$encodedId/location", payload) }
+        val result = engine.requestJson("POST", "/api/orders/$encodedId/location", payload)
+        if (result.isFailure) engine.backendConnected.value = false
+        return result.isSuccess
     }
 
     suspend fun updateRiderProfile(uid: String, name: String, phone: String, upiId: String, vehicle: String) {
