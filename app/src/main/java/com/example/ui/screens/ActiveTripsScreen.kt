@@ -82,6 +82,7 @@ import com.example.data.RiderEarningsCalculator
 import com.example.data.SecurityUtils
 import com.example.data.StoreInfo
 import com.example.data.StoreStop
+import com.example.data.PickupCodeAccessPolicy
 import com.example.data.TripGroup
 import com.example.location.RiderLocationForegroundService
 import com.example.location.RiderMapsNavigator
@@ -687,14 +688,11 @@ private fun ActiveMultiStoreTripCard(
                     )
                     // The Worker only sends plaintext for accepted, Ready orders while live GPS
                     // is fresh/accurate and within 150m. Keep the UI geofence as a second guard.
-                    val stopPickupCode = stop.order.pickupOtp?.trim()?.takeIf {
-                        isCurrent &&
-                            stop.order.riderAccepted == true &&
-                            isReadyForPickup &&
-                            Regex("^\\d{4}$").matches(it) &&
-                            riderToThisStoreKm != null &&
-                            riderToThisStoreKm <= 0.15
-                    }
+                    val stopPickupCode = PickupCodeAccessPolicy.visibleCode(
+                        order = stop.order,
+                        isCurrentStore = isCurrent,
+                        distanceToStoreKm = riderToThisStoreKm
+                    )
                     when {
                         stop.isPickedUp -> {
                             Box(
