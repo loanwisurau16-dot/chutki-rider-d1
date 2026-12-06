@@ -49,6 +49,30 @@ jobs:
         run: node --test cloudflare-backend/tests/auth-session-refresh.test.mjs
       - name: Paytm checksum signature tests
         run: node --test cloudflare-backend/tests/paytm-checksum.test.mjs
+      - name: Verify atomic multi-order Rider state transitions
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const source = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const extract = (start, end) => {
+            const a = source.indexOf(start);
+            const b = source.indexOf(end, a + start.length);
+            assert.ok(a >= 0 && b > a, 'Missing route boundary: ' + start);
+            return source.slice(a, b);
+          };
+          const accept = extract('if(url.pathname==="/api/rider/accept-orders"', '// RIDER: PASS A PRE-PICKUP TRIP');
+          const pass = extract('if(url.pathname==="/api/rider/pass-orders"', '// RIDER: START THE DELIVERY LEG');
+          const transit = extract('if(url.pathname==="/api/rider/start-transit"', '// RIDER: COMPLETE MULTIPLE ASSIGNED DELIVERIES');
+          assert.ok(accept.includes('env.DB.batch(statements)') && accept.includes('RIDER_ACCEPT_GUARD'), 'Accept trip must commit all orders atomically');
+          assert.ok(pass.includes('env.DB.batch(statements)') && pass.includes('RIDER_PASS_GUARD'), 'Pass/reassign must commit all orders and events atomically');
+          assert.ok(pass.includes('passableStatuses') && pass.includes('"cancelled"') && pass.includes('"rejected"'), 'Cancelled/rejected orders must not be passed to another Rider');
+          assert.ok(pass.includes('INSERT INTO order_events') && pass.includes('updated_at=?'), 'Pass/reassign audit events must be part of the same guarded batch');
+          assert.ok(transit.includes('env.DB.batch(statements)') && transit.includes('RIDER_TRANSIT_GUARD'), 'Starting a multi-order trip must commit all status changes atomically');
+          assert.ok(transit.includes('INSERT INTO order_events') && transit.includes('out_for_delivery'), 'Transit state changes must have matching audit events');
+          console.log('Rider accept, pass/reassign and start-transit multi-order atomicity: PASS');
+          NODE
+
       - name: Verify pickup security invariants
         run: |
           node --input-type=module <<'NODE'
