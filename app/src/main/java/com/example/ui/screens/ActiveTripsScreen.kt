@@ -899,7 +899,7 @@ private fun ActiveMultiStoreTripCard(
                                     ) {
                                         Text(
                                             text = when {
-                                                !stop.order.riderAccepted.equals(true) ->
+                                                stop.order.riderAccepted != true ->
                                                     "Accept this assigned order first. The pickup code stays hidden before Rider acceptance."
                                                 !isReadyForPickup ->
                                                     "Store has accepted your order, but is still packing it. Code unlocks after Ready."
