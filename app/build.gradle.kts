@@ -13,8 +13,9 @@ android {
     applicationId = "com.aistudio.gossaigaonfleet.rx7k2m"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
+    versionCode = ciVersionCode
+    versionName = "1.1.$ciVersionCode"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
