@@ -53,12 +53,16 @@ export function buildStoreOrderTotals(groups, {
 
   let remainingCoupon = couponDiscount;
   const rows = input.map((group, index) => {
-    const discount = Math.min(remainingCoupon, group.subtotal);
+    const storeDiscount = Number(group.storeDiscount || 0);
+    if (!Number.isSafeInteger(storeDiscount) || storeDiscount < 0 || storeDiscount > group.subtotal) {
+      throw new Error("Store discount is invalid");
+    }
+    const discount = Math.min(remainingCoupon, Math.max(0, group.subtotal - storeDiscount));
     remainingCoupon -= discount;
     const fee = index === 0 ? deliveryFee : 0;
     const handling = index === 0 ? handlingFee : 0;
     const riderTip = index === 0 ? tip : 0;
-    const total = group.subtotal + fee + handling + riderTip - discount;
+    const total = group.subtotal + fee + handling + riderTip - discount - storeDiscount;
     if (!Number.isSafeInteger(total) || total < 0) {
       throw new Error("Store order total is invalid");
     }
@@ -70,6 +74,7 @@ export function buildStoreOrderTotals(groups, {
       handling,
       tip: riderTip,
       couponDiscount: discount,
+      storeDiscount,
       total
     };
   });
