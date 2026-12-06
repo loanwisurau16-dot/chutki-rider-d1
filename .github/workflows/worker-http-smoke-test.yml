@@ -104,7 +104,7 @@ jobs:
           assert(single.includes('delivery_pin') && single.includes('hash !== String(order.delivery_otp_hash)') && single.includes('order.batch_group_id || orderId'), 'Legacy completion route must verify PIN and share checkout-group lockout');
           assert(worker.includes('body.delivery_pin = body.deliveryPin || body.delivery_pin || ""'), 'Legacy Android API alias must forward the PIN');
           assert(worker.includes('new TextEncoder().encode(deliveryOtp)'), 'Checkout must hash the same raw 4-digit PIN that is shown to Customer');
-          assert(repo.includes('.put("deliveryPin", deliveryPin)'), 'Rider Android repository must send the entered PIN');
+          assert(repo.includes('.put("delivery_pin", deliveryPin)'), 'Rider Android repository must send the Worker delivery_pin field');
           assert(vm.includes('deliveryPin = cleanPin'), 'Rider ViewModel must pass the entered PIN to the repository');
           assert(!vm.includes('SecurityUtils.sha256Hex("${o.orderId}:$cleanPin")'), 'Client must not compare a different locally-derived PIN hash');
           assert(!vm.includes('SecurityUtils.sha256Hex("${o.orderId}:$codeOnly")') && vm.includes('A standalone Delivery PIN does not contain an order ID'), 'Standalone QR PIN must be sent to Worker for verification');
