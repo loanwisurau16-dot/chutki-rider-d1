@@ -769,6 +769,13 @@ private fun ActiveMultiStoreTripCard(
                                 Spacer(Modifier.height(6.dp))
                                 Text(stop.store.name, style = MaterialTheme.typography.titleMedium, color = TextPrimary)
                                 Text(stop.store.address, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                                Text(
+                                    text = "COLLECT ORDER #${stop.order.orderId.takeLast(6)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = SkyInfo,
+                                    modifier = Modifier.testTag("store_stop_order_id_${stop.order.orderId}")
+                                )
 
                                 Spacer(Modifier.height(8.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
