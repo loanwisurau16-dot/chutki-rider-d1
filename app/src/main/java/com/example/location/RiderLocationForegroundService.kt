@@ -435,7 +435,7 @@ class RiderLocationForegroundService : Service() {
         if (riderSuspended) return
         val batteryPct = readBatteryPercentage()
 
-        repo.updateRiderLocation(
+        val riderLocationSaved = repo.updateRiderLocation(
             uid = uid,
             lat = lat,
             lng = lng,
@@ -445,8 +445,10 @@ class RiderLocationForegroundService : Service() {
             bearing = bearingDeg,
             batteryPct = batteryPct
         )
+        if (!riderLocationSaved) return
 
         val now = System.currentTimeMillis()
+        var allOrderLocationsSaved = true
         for (orderId in activeLockedOrderIds) {
             val prev = lastTrailCoords[orderId]
             val movedKm = if (prev != null) {
@@ -460,10 +462,14 @@ class RiderLocationForegroundService : Service() {
                 lastTrailSavedAt[orderId] = now
                 lastTrailCoords[orderId] = lat to lng
             }
-            repo.updateOrderLocationAndTrail(orderId, lat, lng, accuracy, saveTrail)
+            if (!repo.updateOrderLocationAndTrail(orderId, lat, lng, accuracy, saveTrail)) {
+                allOrderLocationsSaved = false
+            }
         }
 
-        _telemetry.update { it.copy(batteryPct = batteryPct, lastCloudSyncAtMs = now) }
+        if (allOrderLocationsSaved) {
+            _telemetry.update { it.copy(batteryPct = batteryPct, lastCloudSyncAtMs = now) }
+        }
     }
 
     private fun stopTrackingAndSelf() {
