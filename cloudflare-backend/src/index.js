@@ -6029,7 +6029,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
     `).bind(userId, applicationId, authResult.user.id);
     const createStore = env.DB.prepare(`
       INSERT INTO stores (id,owner_id,name,address,latitude,longitude,phone,cuisine,upi_id,status,approved,is_open,suspended)
-      SELECT ?,?,name,address,latitude,longitude,phone,cuisine,upi_id,'pending',0,0,0
+      SELECT ?,?,name,address,latitude,longitude,phone,cuisine,upi_id,'active',1,0,0
       FROM store_applications WHERE id=? AND status='APPROVED' AND reviewed_by=?
     `).bind(storeId, userId, applicationId, authResult.user.id);
     const audit = env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json,created_at) VALUES(?,?,?,?,?,?,?,?)").bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "STORE_APPLICATION_APPROVED", "store_application", applicationId, JSON.stringify({ userId, storeId }), now);
