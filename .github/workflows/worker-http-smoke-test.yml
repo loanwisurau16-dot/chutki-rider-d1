@@ -28,6 +28,15 @@ jobs:
           test "$status" = "200"
           node -e "const x=require('./health.json'); if(x.success!==true || x.database!=='connected') process.exit(1); console.log('Worker health and D1: PASS', x.databaseRoundTripMs)"
 
+      - name: Verify silent session refresh endpoint is deployed
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://chutki-api.nurhussainpramanik15.workers.dev"
+          status="$(curl --connect-timeout 15 --max-time 30 -sS -X POST -H 'Content-Type: application/json' -d '{}' -o session-refresh.json -w '%{http_code}' "$URL/api/auth/refresh")"
+          test "$status" = "401"
+          node -e "const x=require('./session-refresh.json'); if(x.success!==false || x.code!=='SESSION_REAUTH_REQUIRED') process.exit(1); console.log('Session refresh route: deployed and rejects unsigned requests')"
+
       - name: Check pickup verification and cancellation policy
         shell: bash
         run: |
