@@ -66,7 +66,7 @@ jobs:
           const transit = extract('if(url.pathname==="/api/rider/start-transit"', '// RIDER: COMPLETE MULTIPLE ASSIGNED DELIVERIES');
           assert.ok(accept.includes('env.DB.batch(statements)') && accept.includes('RIDER_ACCEPT_GUARD'), 'Accept trip must commit all orders atomically');
           assert.ok(pass.includes('env.DB.batch(statements)') && pass.includes('RIDER_PASS_GUARD'), 'Pass/reassign must commit all orders and events atomically');
-          assert.ok(pass.includes('passableStatuses') && pass.includes('"cancelled"') && pass.includes('"rejected"'), 'Cancelled/rejected orders must not be passed to another Rider');
+          assert.ok(pass.includes('const passableStatuses=["placed","confirmed","preparing","ready_for_pickup"]') && pass.includes('!passableStatuses.includes(String(o.status||"").toLowerCase())'), 'Only active pre-pickup orders may be passed; cancelled/rejected/picked-up/completed states are excluded by allowlist');
           assert.ok(pass.includes('INSERT INTO order_events') && pass.includes('updated_at=?'), 'Pass/reassign audit events must be part of the same guarded batch');
           assert.ok(transit.includes('env.DB.batch(statements)') && transit.includes('RIDER_TRANSIT_GUARD'), 'Starting a multi-order trip must commit all status changes atomically');
           assert.ok(transit.includes('INSERT INTO order_events') && transit.includes('out_for_delivery'), 'Transit state changes must have matching audit events');
