@@ -309,6 +309,7 @@ class CloudflareFleetRepository(context: Context) {
                 )
             }
             val token = tokenOverride ?: currentToken
+            val requestUid = if (requireAuth) authUser.value?.uid else null
             if (requireAuth && token.isBlank()) {
                 return@withContext Result.failure(UnauthorizedBackendException("Not signed in to Cloudflare backend."))
             }
@@ -353,11 +354,12 @@ class CloudflareFleetRepository(context: Context) {
                             val refreshAttempt = runCatching {
                                 sessionRefreshMutex.withLock {
                                     val latestToken = currentToken
-                                    if (latestToken.isBlank()) {
-                                        throw UnauthorizedBackendException("This session was signed out.")
+                                    val latestUid = authUser.value?.uid
+                                    if (latestToken.isBlank() || requestUid.isNullOrBlank() || latestUid != requestUid) {
+                                        throw UnauthorizedBackendException("Rider session changed or was signed out.")
                                     }
                                     if (latestToken != token) {
-                                        // Another parallel API call already renewed the session.
+                                        // A parallel request renewed the same Rider account.
                                         latestToken
                                     } else {
                                         val refreshJson = requestJson(
@@ -371,12 +373,14 @@ class CloudflareFleetRepository(context: Context) {
                                         if (renewed.isBlank()) {
                                             throw IOException("Cloudflare did not return a renewed session token.")
                                         }
-                                        currentToken = renewed
-                                        authUser.value?.let { user ->
-                                            authPrefs.saveCloudflareSession(
-                                                renewed, user.uid, user.email, user.displayName
-                                            )
+                                        val latestUser = authUser.value
+                                        if (latestUser?.uid != requestUid || currentToken != token) {
+                                            throw UnauthorizedBackendException("Rider session changed during renewal.")
                                         }
+                                        currentToken = renewed
+                                        authPrefs.saveCloudflareSession(
+                                            renewed, latestUser.uid, latestUser.email, latestUser.displayName
+                                        )
                                         renewed
                                     }
                                 }
@@ -698,7 +702,7 @@ class CloudflareFleetRepository(context: Context) {
             .put("shiftStartedAt", if (online) now else 0L)
             .put("previousShiftStartedAt", shiftStartedAtMs)
             .put("timestamp", now)
-        engine.requestJson("POST", "/api/rider/duty", payload).getOrThrow()
+        engine.requestJson("POST", "/api/rider/status", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 
@@ -741,7 +745,8 @@ class CloudflareFleetRepository(context: Context) {
             .put("lat", lat)
             .put("lng", lng)
             .put("online", online)
-            .put("lastSeen", System.currentTimeMillis())
+            .put("latitude", lat)
+            .put("longitude", lng)
         if (accuracy != null) payload.put("accuracy", accuracy)
         if (speedKmh != null) payload.put("speedKmh", speedKmh)
         if (bearing != null) payload.put("bearing", bearing)
@@ -779,9 +784,9 @@ class CloudflareFleetRepository(context: Context) {
 
     suspend fun acceptOrders(orderIds: List<String>) {
         val payload = JSONObject()
-            .put("orderIds", JSONArray(orderIds))
+            .put("order_ids", JSONArray(orderIds))
             .put("acceptedAt", System.currentTimeMillis())
-        engine.requestJson("POST", "/api/orders/accept", payload).getOrThrow()
+        engine.requestJson("POST", "/api/rider/accept-orders", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 
@@ -797,7 +802,7 @@ class CloudflareFleetRepository(context: Context) {
     ): String? {
         val orderIds = orders.map { it.orderId }.filter { it.isNotBlank() }
         val payload = JSONObject()
-            .put("orderIds", JSONArray(orderIds))
+            .put("order_ids", JSONArray(orderIds))
             .put("riderUid", currentUid)
             .put("riderName", SecurityUtils.sanitizeText(riderName.trim()))
             .put("riderPhone", riderPhone.filter { it.isDigit() }.takeLast(10))
@@ -805,7 +810,7 @@ class CloudflareFleetRepository(context: Context) {
         if (fallbackLat != null && fallbackLng != null) {
             payload.put("fallbackLat", fallbackLat).put("fallbackLng", fallbackLng)
         }
-        val res = engine.requestJson("POST", "/api/orders/pass", payload).getOrThrow()
+        val res = engine.requestJson("POST", "/api/rider/pass-orders", payload).getOrThrow()
         engine.triggerImmediateSync()
         val nextUid = res.strOrNull("reassignedTo")
         return when {
@@ -841,16 +846,17 @@ class CloudflareFleetRepository(context: Context) {
 
     suspend fun startDoorstepInTransit(orderIds: List<String>, lat: Double?, lng: Double?) {
         val payload = JSONObject()
-            .put("orderIds", JSONArray(orderIds))
+            .put("order_ids", JSONArray(orderIds))
             .put("timestamp", System.currentTimeMillis())
         if (lat != null && lng != null) {
             payload.put("lat", lat)
             payload.put("lng", lng)
         }
-        engine.requestJson("POST", "/api/orders/start-transit", payload).getOrThrow()
+        engine.requestJson("POST", "/api/rider/start-transit", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun completeDelivery(
         orderIds: List<String>,
         uid: String,
@@ -858,26 +864,17 @@ class CloudflareFleetRepository(context: Context) {
         deliveryProofPhoto: String? = null,
         orderEarnings: Map<String, OrderEarningBreakdown> = emptyMap()
     ) {
-        val earningsJson = JSONObject()
-        orderEarnings.forEach { (id, breakdown) ->
-            earningsJson.put(
-                id,
-                JSONObject()
-                    .put("riderEarning", breakdown.totalEarning)
-                    .put("riderPerKmRate", breakdown.perKmRate)
-                    .put("distanceKm", breakdown.distanceKm ?: JSONObject.NULL)
-            )
-        }
+        // The Worker derives earnings from verified D1 store/customer coordinates.
+        // Client-supplied earnings are deliberately not trusted or submitted.
         val payload = JSONObject()
-            .put("orderIds", JSONArray(orderIds))
+            .put("order_ids", JSONArray(orderIds))
             .put("riderUid", uid)
-            .put("deliveryPin", deliveryPin)
+            .put("delivery_pin", deliveryPin)
             .put("deliveredAt", System.currentTimeMillis())
-            .put("orderEarnings", earningsJson)
         if (!deliveryProofPhoto.isNullOrBlank()) {
-            payload.put("deliveryProofPhoto", deliveryProofPhoto)
+            payload.put("delivery_proof_photo", deliveryProofPhoto)
         }
-        engine.requestJson("POST", "/api/orders/complete", payload).getOrThrow()
+        engine.requestJson("POST", "/api/rider/complete-orders", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 
@@ -913,14 +910,12 @@ class CloudflareFleetRepository(context: Context) {
         upiId: String,
         amount: Double
     ) {
+        require(amount.isFinite() && amount > 0.0) { "Payout amount must be positive and valid." }
         val payload = JSONObject()
-            .put("riderUid", uid)
-            .put("riderName", riderName.ifBlank { "Rider" })
-            .put("riderPhone", riderPhone)
             .put("riderUpiId", upiId.trim())
-            .put("amount", Math.round(amount * 100.0) / 100.0)
-            .put("createdAt", System.currentTimeMillis())
-        engine.requestJson("POST", "/api/payouts", payload).getOrThrow()
+            .put("amount_paise", Math.round(amount * 100.0))
+            .put("rider_note", "Rider payout request")
+        engine.requestJson("POST", "/api/rider/payouts", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 
@@ -931,14 +926,20 @@ class CloudflareFleetRepository(context: Context) {
         mode: String,
         utr: String
     ) {
+        require(amount.isFinite() && amount > 0.0) { "COD settlement amount must be positive and valid." }
+        val isUpi = mode.equals("UPI", ignoreCase = true)
+        val reference = if (isUpi) {
+            utr.trim().filter { it.isDigit() }.also {
+                require(it.matches(Regex("^\\d{12}$"))) { "Enter a valid 12-digit UPI UTR." }
+            }
+        } else {
+            "CASH-" + java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        }
         val payload = JSONObject()
-            .put("riderUid", uid)
-            .put("riderName", riderName.ifBlank { "Rider" })
-            .put("amount", Math.round(amount * 100.0) / 100.0)
-            .put("mode", mode)
-            .put("utr", if (mode == "UPI") utr.trim() else "PHYSICAL_HANDOVER")
-            .put("createdAt", System.currentTimeMillis())
-        engine.requestJson("POST", "/api/settlements", payload).getOrThrow()
+            .put("amount_paise", Math.round(amount * 100.0))
+            .put("payment_reference", reference)
+            .put("rider_note", if (isUpi) "UPI_TRANSFER" else "PHYSICAL_CASH_HANDOVER")
+        engine.requestJson("POST", "/api/rider/cod-settlements", payload).getOrThrow()
         engine.triggerImmediateSync()
     }
 
