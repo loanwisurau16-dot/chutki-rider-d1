@@ -185,7 +185,9 @@ test("Pass-order reassignment excludes unapproved and unverified Riders and rech
   assert.ok(route.includes("rp.suspended=0"));
   assert.ok(route.includes("u.email_verified_at IS NOT NULL"));
   assert.ok(route.includes("u.email_verification_required"));
-  assert.ok(route.includes("assigned.meta?.changes"));
+  assert.ok(route.includes("env.DB.batch(statements)"));
+  assert.ok(route.includes("RIDER_PASS_GUARD"));
+  assert.ok(route.includes("result.slice(0,rows.length)"));
 });
 
 test("Rider sync does not expose assigned orders to pending or unverified Riders", () => {
