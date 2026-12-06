@@ -45,6 +45,8 @@ jobs:
         run: node --check --input-type=module < cloudflare-backend/src/index.js
       - name: Rider email verification regression tests
         run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
+      - name: Persistent Rider session refresh regression tests
+        run: node --test cloudflare-backend/tests/auth-session-refresh.test.mjs
       - name: Paytm checksum signature tests
         run: node --test cloudflare-backend/tests/paytm-checksum.test.mjs
       - name: Verify pickup security invariants
