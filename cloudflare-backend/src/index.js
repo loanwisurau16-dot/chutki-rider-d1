@@ -2348,6 +2348,10 @@ export default {
           // Coupon and Store-level offers must never discount more than the item subtotal.
           couponDiscount=Math.min(couponDiscount,Math.max(0,subtotal-totalStoreDiscountPaise));
           const utr=String(body.utr||"").replace(/\s/g,"");
+          const paymentScreenshot=String(body.paymentScreenshot||"");
+          if(paymentScreenshot.length>900000) return response({success:false,message:"Payment proof image is too large. Upload an image under 900 KB."},413);
+          if(paymentScreenshot && !/^data:image\/(?:png|jpe?g|webp);base64,/i.test(paymentScreenshot)) return response({success:false,message:"Payment proof must be a PNG, JPEG or WebP image."},400);
+          if(paymentScreenshot && mode!=="UPI") return response({success:false,message:"Payment screenshot is only accepted for manual UPI orders."},400);
           const total=Math.max(100,subtotal+deliveryFee+handlingFee+tip-couponDiscount-totalStoreDiscountPaise);
           const idempotencyKey=String(body.idempotencyKey||"").trim();
           if(!/^[A-Za-z0-9_-]{16,80}$/.test(idempotencyKey)) return response({success:false,message:"Checkout request key is missing or invalid. Please retry checkout."},400);
@@ -2423,7 +2427,14 @@ export default {
             statements.push(env.DB.prepare("UPDATE wallet_accounts SET balance_paise=balance_paise+?,updated_at=? WHERE customer_id=?").bind(cashback,nowIso,uid));
             statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) VALUES(?,?,'CREDIT',?,'Order cashback','CASHBACK',?,?,?)").bind(crypto.randomUUID(),uid,cashback,groupId,uid,nowIso));
           }
-          if(mode==="UPI") statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+          if(mode==="UPI") {
+            statements.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise,status) VALUES(?,?, 'UPI_MANUAL',?,'pending')").bind(crypto.randomUUID(),orderRows[0].id,total));
+            if(paymentScreenshot) {
+              const proof={customerId:uid,orderId:orderRows[0].id,batchGroupId:groupId,utr,amountPaise:total,image:paymentScreenshot,createdAt:nowIso};
+              statements.push(env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?)")
+                .bind("payment_proofs/"+orderRows[0].id,JSON.stringify(proof),uid,nowIso,nowIso));
+            }
+          }
           actionStage = "checkout:commit-order-batch";
           const results=await env.DB.batch(statements);
           actionStage = "checkout:post-commit";
@@ -3642,7 +3653,21 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
         SET stock = stock + COALESCE((SELECT SUM(oi.quantity) FROM order_items oi WHERE oi.order_id=? AND oi.product_id=products.id),0),
             updated_at=?
         WHERE store_id=? AND EXISTS (SELECT 1 FROM order_events WHERE id=?)
-      `).bind(orderId, now, store.id, eventId)
+      `).bind(orderId, now, store.id, eventId),
+      // Fail the D1 batch if any order item cannot be mapped back to this Store's
+      // product catalog. Otherwise rejection would cancel the order but lose stock.
+      env.DB.prepare(`
+        INSERT INTO payments(id,order_id,gateway,amount_paise)
+        SELECT 'STORE_REJECT_STOCK_GUARD',NULL,NULL,NULL
+        WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)
+          AND (
+            (SELECT COUNT(DISTINCT p.id)
+             FROM products p
+             JOIN order_items oi ON oi.product_id=p.id
+             WHERE oi.order_id=? AND p.store_id=?) !=
+            (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id=?)
+          )
+      `).bind(eventId,orderId,store.id,orderId)
     ]);
     if (results[0]?.meta?.changes !== 1 || results[1]?.meta?.changes !== 1) {
       return response({ success: false, message: "Order changed; refresh and retry" }, 409);
@@ -5463,19 +5488,44 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
           LIMIT ?
         `).bind(limit).all();
 
-        const orders = [];
-        for (const order of (result.results || [])) {
-          const itemResult = await env.DB.prepare(`
-            SELECT product_id, product_name, quantity, unit_price_paise
-            FROM order_items
-            WHERE order_id = ?
-          `).bind(order.id).all();
+        const orderRows = result.results || [];
+        const proofByOrderId = {};
+        if (orderRows.length) {
+          const placeholders = orderRows.map(() => "?").join(",");
+          const proofRows = await env.DB.prepare(
+            `SELECT path,value_json FROM admin_documents WHERE path IN (${placeholders})`
+          ).bind(...orderRows.map(order => "payment_proofs/" + order.id)).all();
+          for (const row of proofRows.results || []) {
+            try {
+              const proof = JSON.parse(row.value_json || "{}");
+              const orderId = String(row.path || "").split("/").pop();
+              if (orderId && typeof proof.image === "string") proofByOrderId[orderId] = proof.image;
+            } catch {}
+          }
+        }
 
-          orders.push({
-            ...order,
-            items: itemResult.results || []
+        const itemRows = orderRows.length
+          ? await env.DB.prepare(`
+              SELECT order_id,product_id,product_name,quantity,unit_price_paise
+              FROM order_items
+              WHERE order_id IN (${orderRows.map(() => "?").join(",")})
+              ORDER BY order_id
+            `).bind(...orderRows.map(order => order.id)).all()
+          : {results:[]};
+        const itemsByOrderId = {};
+        for (const item of itemRows.results || []) {
+          (itemsByOrderId[item.order_id] ||= []).push({
+            product_id:item.product_id,
+            product_name:item.product_name,
+            quantity:item.quantity,
+            unit_price_paise:item.unit_price_paise
           });
         }
+        const orders = orderRows.map(order => ({
+          ...order,
+          paymentScreenshot: proofByOrderId[order.id] || "",
+          items: itemsByOrderId[order.id] || []
+        }));
 
         return response({ success: true, count: orders.length, orders });
       } catch (error) {
@@ -5802,28 +5852,32 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const b=await request.json().catch(()=>({})), ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String).filter(x=>x.length&&x.length<100))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
       const now=new Date().toISOString();
-      const accepted=[];
+      const acceptableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
       for(const id of ids){
         const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider: "+id},403);
-        // A rider may accept an Admin-assigned order as soon as checkout places it.
-        // Store readiness is a separate gate enforced by /api/rider/verify-pickup.
-        const acceptableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
         if(!acceptableStatuses.includes(String(o.status||"").toLowerCase())) {
           return response({success:false,message:"Order cannot be accepted in current status",current_status:o.status},409);
         }
-        // Recheck status and assignment atomically so a cancellation/reassignment
-        // between the read and write cannot be accepted.
-        const update=await env.DB.prepare(
-          "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')"
-        ).bind(now,now,id,a.user.id).run();
-        if(update.meta.changes!==1) {
-          const latest=await env.DB.prepare("SELECT status,rider_id FROM orders WHERE id=?").bind(id).first();
-          return response({success:false,message:"Order status or assignment changed. Refresh assigned trips.",current_status:latest?.status||"missing"},409);
-        }
-        accepted.push(id);
       }
-      return response({success:true,acceptedOrderIds:accepted,acceptedAt:now});
+      // All requested orders are prevalidated first; the D1 guard below rolls
+      // back the entire batch if any assignment/status changes before its write.
+      const statements=ids.map(id=>env.DB.prepare(
+        "UPDATE orders SET rider_accepted_at=?,updated_at=? WHERE id=? AND rider_id=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')"
+      ).bind(now,now,id,a.user.id));
+      const idSlots=ids.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_ACCEPT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at=? AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?"
+      ).bind(...ids,a.user.id,now,now,ids.length));
+      try {
+        const results=await env.DB.batch(statements);
+        if(results.slice(0,ids.length).some(result=>Number(result?.meta?.changes||0)!==1)) {
+          return response({success:false,message:"One or more orders changed. No orders were accepted; refresh and retry."},409);
+        }
+      } catch {
+        return response({success:false,message:"Orders changed while accepting. No orders were accepted; refresh and retry."},409);
+      }
+      return response({success:true,acceptedOrderIds:ids,acceptedAt:now});
     }
     // RIDER: PASS A PRE-PICKUP TRIP TO THE NEXT AVAILABLE APPROVED RIDER.
     if(url.pathname==="/api/rider/pass-orders" && request.method==="POST"){
@@ -5833,7 +5887,13 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const b=await request.json().catch(()=>({})), ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
       const rows=[];
-      for(const id of ids){const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);if(["picked_up","out_for_delivery","delivered"].includes(o.status))return response({success:false,message:"Picked-up or completed orders cannot be passed"},409);rows.push(o);}
+      const passableStatuses=["placed","confirmed","preparing","ready_for_pickup"];
+      for(const id of ids){
+        const o=await env.DB.prepare("SELECT id,rider_id,status FROM orders WHERE id=?").bind(id).first();
+        if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
+        if(!passableStatuses.includes(String(o.status||"").toLowerCase()))return response({success:false,message:"Only pre-pickup active orders can be passed; cancelled, picked-up or completed orders cannot be reassigned"},409);
+        rows.push(o);
+      }
       const lat=Number(b.fallbackLat),lng=Number(b.fallbackLng);
       const candidates=await env.DB.prepare("SELECT u.id,u.current_latitude,u.current_longitude FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0 AND u.id<>? AND u.current_latitude IS NOT NULL AND u.current_longitude IS NOT NULL").bind(a.user.id).all();
       const distance=(x,y)=>{const rad=v=>v*Math.PI/180,dl=rad(x.lat-lat),dn=rad(x.lng-lng),h=Math.sin(dl/2)**2+Math.cos(rad(lat))*Math.cos(rad(x.lat))*Math.sin(dn/2)**2;return 6371*2*Math.atan2(Math.sqrt(h),Math.sqrt(1-h));};
@@ -5844,12 +5904,27 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       }
       if(!next)return response({success:true,reassigned:false,message:"No other approved online rider is currently available"});
       const now=new Date().toISOString();
+      const reason=String(b.reason||"Rider passed trip").slice(0,200);
+      const statements=rows.map(o=>env.DB.prepare(
+        "UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND status=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)"
+      ).bind(next.id,now,o.id,a.user.id,o.status,next.id));
+      const idSlots=rows.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_PASS_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND rider_accepted_at IS NULL AND updated_at=? AND lower(status) IN ('placed','confirmed','preparing','ready_for_pickup')) != ?"
+      ).bind(...ids,next.id,now,rows.length));
       for(const o of rows){
-        const assigned=await env.DB.prepare("UPDATE orders SET rider_id=?,rider_accepted_at=NULL,updated_at=? WHERE id=? AND rider_id=? AND EXISTS (SELECT 1 FROM users u JOIN rider_profiles rp ON rp.rider_id=u.id WHERE u.id=? AND u.role='rider' AND u.status='active' AND rp.approved=1 AND rp.suspended=0 AND rp.online=1 AND u.email_verified_at IS NOT NULL AND COALESCE(u.email_verification_required,0)=0)").bind(next.id,now,o.id,a.user.id,next.id).run();
-        if(Number(assigned.meta?.changes||0)!==1)return response({success:false,message:"Selected replacement Rider is no longer eligible. Refresh the trip."},409);
-        await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),o.id,a.user.id,o.status,o.status,"Rider passed trip: "+String(b.reason||"").slice(0,200),now).run();
+        statements.push(env.DB.prepare(
+          "INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,?, ?,? FROM orders WHERE id=? AND rider_id=? AND updated_at=?"
+        ).bind(crypto.randomUUID(),a.user.id,o.status,o.status,"Rider passed trip: "+reason,now,o.id,next.id,now));
       }
-      return response({success:true,reassigned:true,reassignedTo:next.id});
+      try {
+        const result=await env.DB.batch(statements);
+        if(result.slice(0,rows.length).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Selected replacement Rider or order changed. No orders were reassigned; refresh and retry."},409);
+        if(result.slice(rows.length+1).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Order audit could not be saved. No orders were reassigned; refresh and retry."},409);
+      } catch {
+        return response({success:false,message:"Rider reassignment failed atomically. No orders were reassigned; refresh and retry."},409);
+      }
+      return response({success:true,reassigned:true,reassignedTo:next.id,reassignedOrderIds:ids});
     }
     // RIDER: START THE DELIVERY LEG AFTER VERIFIED PICKUP.
     if(url.pathname==="/api/rider/start-transit" && request.method==="POST"){
@@ -5858,14 +5933,35 @@ if (url.pathname === "/api/admin/orders/status" && request.method === "POST") {
       const access=await checkRiderOperationalAccess(a.user,env); if(access)return access;
       const b=await request.json().catch(()=>({})),ids=Array.isArray(b.order_ids)?[...new Set(b.order_ids.map(String))].slice(0,20):[];
       if(!ids.length)return response({success:false,message:"Order IDs required"},400);
-      const now=new Date().toISOString();
+      const orders=[];
       for(const id of ids){
         const o=await env.DB.prepare("SELECT id,status,rider_id FROM orders WHERE id=?").bind(id).first();
         if(!o||o.rider_id!==a.user.id)return response({success:false,message:"Order is not assigned to this rider"},403);
         if(o.status!=="picked_up"&&o.status!=="out_for_delivery")return response({success:false,message:"Pickup must be verified before starting transit"},409);
-        if(o.status==="picked_up"){await env.DB.prepare("UPDATE orders SET status='out_for_delivery',updated_at=? WHERE id=? AND rider_id=? AND status='picked_up'").bind(now,id,a.user.id).run();await env.DB.prepare("INSERT INTO order_events (id,order_id,actor_id,old_status,new_status,note,created_at) VALUES (?,?,?,?,?,?,?)").bind(crypto.randomUUID(),id,a.user.id,"picked_up","out_for_delivery","Rider started delivery transit",now).run();}
+        orders.push(o);
       }
-      return response({success:true,status:"out_for_delivery"});
+      const now=new Date().toISOString();
+      const pickedUp=orders.filter(o=>o.status==="picked_up");
+      const statements=pickedUp.map(o=>env.DB.prepare(
+        "UPDATE orders SET status='out_for_delivery',updated_at=? WHERE id=? AND rider_id=? AND status='picked_up'"
+      ).bind(now,o.id,a.user.id));
+      const idSlots=ids.map(()=>"?").join(",");
+      statements.push(env.DB.prepare(
+        "INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'RIDER_TRANSIT_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE id IN ("+idSlots+") AND rider_id=? AND status='out_for_delivery') != ?"
+      ).bind(...ids,a.user.id,orders.length));
+      for(const o of pickedUp){
+        statements.push(env.DB.prepare(
+          "INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,'picked_up','out_for_delivery',?,? FROM orders WHERE id=? AND rider_id=? AND status='out_for_delivery' AND updated_at=?"
+        ).bind(crypto.randomUUID(),a.user.id,"Rider started delivery transit",now,o.id,a.user.id,now));
+      }
+      try {
+        const result=await env.DB.batch(statements);
+        if(result.slice(0,pickedUp.length).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Order status changed. No trip was moved to transit; refresh and retry."},409);
+        if(result.slice(pickedUp.length+1).some(item=>Number(item?.meta?.changes||0)!==1))return response({success:false,message:"Transit audit could not be saved. No trip was moved to transit; refresh and retry."},409);
+      } catch {
+        return response({success:false,message:"Transit update failed atomically. Refresh and retry."},409);
+      }
+      return response({success:true,status:"out_for_delivery",orderIds:ids});
     }
 
 
@@ -6135,7 +6231,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
       requiresEmailVerification:true,verificationEmailSent,
       message:verificationEmailSent
         ? "Store application approved. Verification code sent; Store profile is activated. The owner must verify the email before Store login."
-        : "Store application approved. Email verification is required; resend the code from Store login. Admin must still approve the Store profile separately."
+        : "Store application approved and profile activated. Email verification is required; resend the code from Store login before signing in."
     });
   } catch {
     return response({ success: false, message: "Could not review Store application" }, 500);
@@ -6518,8 +6614,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(!oid) return response({success:false,message:"Order ID required"},400);
           const selected=await env.DB.prepare("SELECT id,batch_group_id,payment_method,payment_status,status,customer_id,checkout_request_id FROM orders WHERE id=?").bind(oid).first();
           if(!selected) return response({success:false,message:"Order not found"},404);
-          if(String(selected.payment_method||"").toUpperCase()!=="UPI" || String(selected.payment_status||"").toLowerCase()!=="pending_verification") {
-            return response({success:false,message:"Only pending UPI payments can be reviewed"},409);
+          if(String(selected.payment_method||"").toUpperCase()!=="UPI" || String(selected.payment_status||"").toLowerCase()!=="pending_verification" ||
+             ["delivered","cancelled"].includes(String(selected.status||"").toLowerCase())) {
+            return response({success:false,message:"Only pending, non-completed UPI payments can be reviewed"},409);
           }
           const groupId=String(selected.batch_group_id||"");
           const group=await env.DB.prepare("SELECT id,status FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')").bind(groupId).all();
@@ -6528,7 +6625,11 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           const eventIds=groupRows.map(()=>crypto.randomUUID());
           const statements=[
             env.DB.prepare("UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')")
-              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId)
+              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId),
+            // If a concurrent review changed any member of the group, force the D1 batch
+            // to fail and roll back all order/payment/stock changes instead of leaving a partial group.
+            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'UPI_REVIEW_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?) != ?")
+              .bind(groupId,approve?"paid":"rejected",now,groupRows.length)
           ];
           if(!approve) {
             for(let i=0;i<groupRows.length;i++) {
