@@ -41,8 +41,22 @@ jobs:
             exit 1
           fi
           echo "Rider Worker mirror matches the canonical Customer Worker source."
+          for module in rider-dispatch.mjs pickup-code-crypto.mjs checkout-math.mjs paytm-checksum.mjs; do
+            git show FETCH_HEAD:cloudflare-worker/src/$module > "/tmp/canonical-$module"
+            if ! cmp -s "cloudflare-backend/src/$module" "/tmp/canonical-$module"; then
+              echo "Rider Worker module mirror is out of sync: $module"
+              diff -u "cloudflare-backend/src/$module" "/tmp/canonical-$module" | head -80 || true
+              exit 1
+            fi
+          done
+          echo "Rider Worker helper modules match canonical sources."
       - name: Validate Worker module syntax
-        run: node --check --input-type=module < cloudflare-backend/src/index.js
+        run: |
+          node --check --input-type=module < cloudflare-backend/src/index.js
+          node --check cloudflare-backend/src/rider-dispatch.mjs
+          node --check cloudflare-backend/src/pickup-code-crypto.mjs
+      - name: Encrypted Store pickup code and arrival geofence tests
+        run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
       - name: Persistent Rider session refresh regression tests
