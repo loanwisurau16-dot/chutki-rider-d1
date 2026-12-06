@@ -6,6 +6,9 @@ on:
   push:
     branches: [main, chore/remove-unused-firebase-config]
 
+permissions:
+  contents: write
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -78,16 +81,22 @@ jobs:
 
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
-      - name: Generate CI-only debug keystore
-        if: always()
+      - name: Restore persistent Rider signing key
+        uses: actions/cache@v4
+        with:
+          path: debug.keystore
+          key: chutki-rider-debug-signing-v1
+      - name: Create Rider signing key only on first build
         run: |
-          keytool -genkeypair -v \
-            -keystore debug.keystore \
-            -storepass android \
-            -alias androiddebugkey \
-            -keypass android \
-            -dname "CN=Android Debug,O=Android,C=US" \
-            -keyalg RSA -keysize 2048 -validity 10000
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -dname "CN=Chutki Rider Debug,O=Chutki,C=IN" \
+              -keyalg RSA -keysize 2048 -validity 10000
+          fi
       - name: Build debug APK
         if: always()
         run: gradle --no-daemon assembleDebug
@@ -99,3 +108,30 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+      - name: Prepare direct-download APK and update manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Chutki-Rider.apk
+          cat > update.json <<EOF
+          {
+            "app": "rider",
+            "packageName": "com.aistudio.gossaigaonfleet.rx7k2m",
+            "versionCode": ${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
+            "downloadUrl": "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/Chutki-Rider.apk",
+            "releaseNotes": "Chutki Rider app update",
+            "forceUpdate": false
+          }
+          EOF
+      - name: Publish Rider APK release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rider-v${{ github.run_number }}
+          name: Chutki Rider v1.1.${{ github.run_number }}
+          make_latest: true
+          files: |
+            Chutki-Rider.apk
+            update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
