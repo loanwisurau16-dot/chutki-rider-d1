@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -129,6 +130,7 @@ class CloudflareFleetRepository(context: Context) {
         private var syncLoopJob: Job? = null
         private var publicSettingsJob: Job? = null
         private val riderSyncMutex = kotlinx.coroutines.sync.Mutex()
+        private val sessionRefreshMutex = kotlinx.coroutines.sync.Mutex()
 
         fun ensureStarted() {
             if (initialized) return
@@ -338,7 +340,72 @@ class CloudflareFleetRepository(context: Context) {
                     }.getOrDefault(JSONObject())
 
                     if (response.code == 401) {
-                        val msg = json.optString("error").ifBlank { "Session expired. Please sign in again." }
+                        val msg = json.optString("message")
+                            .ifBlank { json.optString("error") }
+                            .ifBlank { "Session renewal required." }
+
+                        // Automatically recover expired access tokens. The refresh endpoint
+                        // verifies the signed old token and token_version, so password resets,
+                        // explicit logout and Admin revocation still force a fresh sign-in.
+                        if (requireAuth && tokenOverride == null &&
+                            !path.equals("/api/auth/refresh", ignoreCase = true) && token.isNotBlank()
+                        ) {
+                            val refreshAttempt = runCatching {
+                                sessionRefreshMutex.withLock {
+                                    val latestToken = currentToken
+                                    if (latestToken.isBlank()) {
+                                        throw UnauthorizedBackendException("This session was signed out.")
+                                    }
+                                    if (latestToken != token) {
+                                        // Another parallel API call already renewed the session.
+                                        latestToken
+                                    } else {
+                                        val refreshJson = requestJson(
+                                            method = "POST",
+                                            path = "/api/auth/refresh",
+                                            body = JSONObject(),
+                                            requireAuth = true,
+                                            tokenOverride = token
+                                        ).getOrElse { throw it }
+                                        val renewed = refreshJson.optString("token").trim()
+                                        if (renewed.isBlank()) {
+                                            throw IOException("Cloudflare did not return a renewed session token.")
+                                        }
+                                        currentToken = renewed
+                                        authUser.value?.let { user ->
+                                            authPrefs.saveCloudflareSession(
+                                                renewed, user.uid, user.email, user.displayName
+                                            )
+                                        }
+                                        renewed
+                                    }
+                                }
+                            }
+
+                            val renewedToken = refreshAttempt.getOrNull()
+                            if (!renewedToken.isNullOrBlank()) {
+                                return@withContext requestJson(
+                                    method = method,
+                                    path = path,
+                                    body = body,
+                                    requireAuth = requireAuth,
+                                    tokenOverride = renewedToken
+                                )
+                            }
+                            val refreshError = refreshAttempt.exceptionOrNull()
+                            if (refreshError != null && refreshError !is UnauthorizedBackendException) {
+                                // A temporary network/Worker failure must not erase a valid
+                                // locally stored Rider session.
+                                return@withContext Result.failure(refreshError)
+                            }
+                            if (refreshError is UnauthorizedBackendException) {
+                                return@withContext Result.failure(
+                                    UnauthorizedBackendException(
+                                        refreshError.message ?: "Session revoked. Please sign in again."
+                                    )
+                                )
+                            }
+                        }
                         return@withContext Result.failure(UnauthorizedBackendException(msg))
                     }
                     if (!response.isSuccessful) {
