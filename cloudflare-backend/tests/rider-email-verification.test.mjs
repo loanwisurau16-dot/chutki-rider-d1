@@ -194,3 +194,22 @@ test("Rider sync does not expose assigned orders to pending or unverified Riders
   assert.ok(source.includes("rp.approved=1 AND rp.suspended=0 AND u.email_verified_at IS NOT NULL"));
   assert.ok(source.includes("COALESCE(u.email_verification_required,0)=0"));
 });
+
+test("Admin fleet status and Rider pass-over require a fresh verified heartbeat", () => {
+  const admin = extract(
+    'if (url.pathname === "/api/admin/riders" && request.method === "GET")',
+    'if (url.pathname === "/api/rider/sync" && request.method === "GET")'
+  );
+  assert.ok(admin.includes("rp.last_seen"), "Admin rider API must return the last GPS heartbeat");
+  assert.ok(admin.includes("datetime(rp.last_seen)>=datetime('now','-30 seconds')"), "Admin Online must require a recent heartbeat");
+  assert.ok(admin.includes("AND u.email_verified_at IS NOT NULL"), "Unverified Riders must not appear operationally online");
+  assert.ok(admin.includes("COALESCE(u.email_verification_required,0)=0"), "Pending email verification must block Online status");
+  assert.ok(admin.includes("END AS online"), "Admin API must expose derived live Online status instead of the stale database flag");
+
+  const pass = extract(
+    'if(url.pathname==="/api/rider/pass-orders"',
+    "// RIDER: START THE DELIVERY LEG"
+  );
+  assert.ok(pass.includes("rp.last_seen IS NOT NULL"), "Pass-over candidates must have a GPS heartbeat");
+  assert.ok(pass.includes("datetime(rp.last_seen)>=datetime('now','-30 seconds')"), "Pass-over must exclude stale GPS candidates");
+});
