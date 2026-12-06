@@ -21,6 +21,42 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
+      - name: Verify Rider API routes and payloads match the deployed Worker contract
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const client = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          const service = fs.readFileSync('app/src/main/java/com/example/location/RiderLocationForegroundService.kt', 'utf8');
+          const worker = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+
+          const contracts = [
+            ['/api/rider/status', 'online status route', 'url.pathname === "/api/rider/status"'],
+            ['/api/rider/location', 'live GPS route', 'url.pathname === "/api/rider/location"'],
+            ['/api/rider/accept-orders', 'accept assigned orders route', 'url.pathname==="/api/rider/accept-orders"'],
+            ['/api/rider/pass-orders', 'pass assigned orders route', 'url.pathname==="/api/rider/pass-orders"'],
+            ['/api/rider/start-transit', 'start transit route', 'url.pathname==="/api/rider/start-transit"'],
+            ['/api/rider/complete-orders', 'complete delivery route', 'url.pathname==="/api/rider/complete-orders"'],
+            ['/api/rider/payouts', 'payout request route', 'url.pathname === "/api/rider/payouts"'],
+            ['/api/rider/cod-settlements', 'COD settlement route', 'url.pathname === "/api/rider/cod-settlements"'],
+          ];
+          for (const [path, label, workerMarker] of contracts) {
+            assert.ok(client.includes(path), 'Rider client is missing '+label);
+            assert.ok(worker.includes(workerMarker), 'Worker route is missing '+label);
+          }
+
+          assert.ok(client.includes('.put("latitude", lat)') && client.includes('.put("longitude", lng)'), 'Rider GPS must send latitude/longitude fields required by Worker');
+          for (const token of ['.put("order_ids", JSONArray(orderIds))', 'amount_paise', 'payment_reference', 'rider_note', 'delivery_pin', 'delivery_proof_photo']) {
+            assert.ok(client.includes(token), 'Rider request payload is missing Worker contract field '+token);
+          }
+          assert.ok(worker.includes('Array.isArray(b.order_ids)'), 'Worker must validate snake_case order_ids');
+          assert.ok(worker.includes('Number(body.latitude)') && worker.includes('Number(body.longitude)'), 'Worker GPS must validate latitude/longitude');
+          assert.ok(client.includes('val requestUid = if (requireAuth) authUser.value?.uid else null'), 'Refresh must capture the original Rider account');
+          assert.ok(client.includes('latestUid != requestUid') && client.includes('latestUser?.uid != requestUid'), 'Refresh must not reuse or persist a token after account switching');
+          assert.ok(service.includes('if (!riderLocationSaved) return') && service.includes('allOrderLocationsSaved'), 'GPS telemetry must not report success after rejected uploads');
+          console.log('Rider Worker route, payload, account-bound refresh and GPS telemetry contracts: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
       - name: Generate CI-only debug keystore
