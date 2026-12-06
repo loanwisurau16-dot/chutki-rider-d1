@@ -746,7 +746,7 @@ class CloudflareFleetRepository(context: Context) {
         if (accuracy != null) payload.put("accuracy", accuracy)
         val result = engine.requestJson("POST", "/api/rider/location", payload)
         engine.backendConnected.value = result.isSuccess
-        result.isSuccess
+        return result.isSuccess
     }
 
     suspend fun updateOrderLocationAndTrail(
