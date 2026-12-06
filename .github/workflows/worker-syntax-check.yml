@@ -179,7 +179,7 @@ jobs:
           requireCheck(riderVm.includes('deliveryPin = cleanPin'), 'Rider ViewModel must forward Customer PIN');
           requireCheck(!riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$cleanPin")') && !riderVm.includes('SecurityUtils.sha256Hex("${o.orderId}:$codeOnly")'), 'Rider app must not compare incompatible local PIN hashes');
           requireCheck(riderVm.includes('A standalone Delivery PIN does not contain an order ID'), 'Standalone Customer QR must defer PIN verification to Worker');
-          requireCheck(riderRepo.includes('.put("deliveryPin", deliveryPin)'), 'Rider repository must send deliveryPin to Worker');
+          requireCheck(riderRepo.includes('.put("delivery_pin", deliveryPin)'), 'Rider repository must send the Worker delivery_pin field');
           const logoutStart = source.indexOf('if (url.pathname === "/api/auth/logout" && request.method === "POST")');
           const catalogStart = source.indexOf('// PUBLIC CATALOG:', logoutStart);
           const logout = source.slice(logoutStart, catalogStart);
