@@ -149,8 +149,10 @@ test("Admin Store application approval creates a verification-required account",
   assert.ok(route.includes("SELECT ?,email,password_hash,name,phone,'store','active',1"));
   assert.ok(route.includes('issueCustomerAuthCode(env, {'));
   assert.ok(route.includes("requiresEmailVerification:true") || route.includes("requiresEmailVerification"));
-  assert.ok(route.includes('storeStatus:"pending"'));
-  assert.ok(route.includes("Admin must still approve the Store profile separately"));
+  assert.ok(route.includes('storeStatus:"active",storeApproved:true'));
+  assert.ok(route.includes("upi_id,'active',1,0,0"));
+  assert.ok(route.includes("requiresEmailVerification:true"));
+  assert.ok(!route.includes("Admin must still approve the Store profile separately"));
 });
 
 
