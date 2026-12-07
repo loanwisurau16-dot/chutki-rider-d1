@@ -70,6 +70,8 @@ jobs:
         run: node --test cloudflare-backend/tests/trip-earnings.test.mjs
       - name: Full-ledger Admin financial summary regression tests
         run: node --test cloudflare-backend/tests/admin-financial-summary.test.mjs
+      - name: Atomic Store payout balance and duplicate reference regression tests
+        run: node --test cloudflare-backend/tests/store-payout-atomic-guard.test.mjs
       - name: Admin Rider lifetime COD ledger regression tests
         run: node --test cloudflare-backend/tests/admin-rider-cod-ledger.test.mjs
       - name: Rider email verification regression tests
