@@ -1,5 +1,6 @@
 name: Cloudflare Worker Syntax Check
 # The Rider Worker intentionally mirrors the canonical Customer Worker source.
+# Check new Admin D1 payout guards against the same canonical Worker commit.
 
 on:
   push:
