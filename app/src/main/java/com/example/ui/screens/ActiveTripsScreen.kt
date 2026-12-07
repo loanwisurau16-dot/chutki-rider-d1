@@ -292,7 +292,7 @@ private fun IncomingTripCard(
 ) {
     val isMultiStore = trip.orders.size > 1
     val totalBill = trip.orders.sumOf { it.totalAmount }
-    val earningSummary = RiderEarningsCalculator.calculateTripEarning(trip, stores, adminSettings)
+    val earningSummary = RiderEarningsCalculator.calculateTripEarning(trip, stores, adminSettings, riderLat = riderLat, riderLng = riderLng)
     val totalFee = earningSummary.totalEarning
     val earningBreakdownText = RiderEarningsCalculator.formatTripBreakdown(earningSummary, adminSettings)
     val allItems = trip.orders.flatMap { it.items }
@@ -552,7 +552,7 @@ private fun ActiveMultiStoreTripCard(
     val isPostPickupLocked = SecurityUtils.isTripPostPickupLocked(trip)
     val isMultiStore = trip.orders.size > 1
     val totalBill = trip.orders.sumOf { it.totalAmount }
-    val earningSummary = RiderEarningsCalculator.calculateTripEarning(trip, stores, adminSettings)
+    val earningSummary = RiderEarningsCalculator.calculateTripEarning(trip, stores, adminSettings, riderLat = riderLat, riderLng = riderLng)
     val totalFee = earningSummary.totalEarning
     val earningBreakdownText = RiderEarningsCalculator.formatTripBreakdown(earningSummary, adminSettings)
     val isUpi = trip.paymentMode == "UPI"
