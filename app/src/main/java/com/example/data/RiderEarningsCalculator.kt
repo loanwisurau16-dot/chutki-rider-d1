@@ -175,35 +175,47 @@ object RiderEarningsCalculator {
                     .thenBy { it.createdAt ?: Long.MAX_VALUE }
                     .thenBy { it.orderId }
             )
-        } else if (validRiderLat != null && validRiderLng != null) {
-            // For the offer preview, estimate the pickup sequence by nearest Store.
-            // The unpaid Rider-to-first-Store approach leg is deliberately excluded;
-            // Worker and Rider use Store-to-Store plus final customer-delivery legs.
-            val remaining = targetOrders.toMutableList()
-            val ordered = mutableListOf<OrderRecord>()
+        } else {
+            // Keep Stores already visited in their confirmed timestamp order. Estimate
+            // only the remaining pickup stops from the Rider's fresh GPS location.
+            val alreadyPicked = targetOrders
+                .filter { (it.pickupVerifiedAt ?: 0L) > 0L }
+                .sortedWith(
+                    compareBy<OrderRecord> { it.pickupVerifiedAt ?: Long.MAX_VALUE }
+                        .thenBy { it.createdAt ?: Long.MAX_VALUE }
+                        .thenBy { it.orderId }
+                )
+            val remaining = targetOrders.filter { (it.pickupVerifiedAt ?: 0L) <= 0L }.toMutableList()
+            val lastPickedStore = alreadyPicked.lastOrNull()?.let { stores[it.restaurantId] }
             var currentLat = validRiderLat
+                ?: lastPickedStore?.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
             var currentLng = validRiderLng
-            while (remaining.isNotEmpty()) {
-                val next = remaining.minWithOrNull(
-                    compareBy<OrderRecord> { order ->
-                        val store = stores[order.restaurantId]
-                        SecurityUtils.calculateDistanceKm(currentLat, currentLng, store?.lat, store?.lng)
-                            ?: Double.MAX_VALUE
-                    }.thenBy { it.createdAt ?: Long.MAX_VALUE }.thenBy { it.orderId }
-                ) ?: break
-                ordered.add(next)
-                remaining.remove(next)
-                val store = stores[next.restaurantId]
-                val lat = store?.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
-                val lng = store?.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
-                if (lat != null && lng != null) {
-                    currentLat = lat
-                    currentLng = lng
+                ?: lastPickedStore?.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            val estimatedStops = mutableListOf<OrderRecord>()
+            if (currentLat != null && currentLng != null) {
+                while (remaining.isNotEmpty()) {
+                    val next = remaining.minWithOrNull(
+                        compareBy<OrderRecord> { order ->
+                            val store = stores[order.restaurantId]
+                            SecurityUtils.calculateDistanceKm(currentLat, currentLng, store?.lat, store?.lng)
+                                ?: Double.MAX_VALUE
+                        }.thenBy { it.createdAt ?: Long.MAX_VALUE }.thenBy { it.orderId }
+                    ) ?: break
+                    estimatedStops.add(next)
+                    remaining.remove(next)
+                    val store = stores[next.restaurantId]
+                    val lat = store?.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+                    val lng = store?.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+                    if (lat != null && lng != null) {
+                        currentLat = lat
+                        currentLng = lng
+                    }
                 }
             }
-            ordered
-        } else {
-            targetOrders.sortedWith(compareBy<OrderRecord> { it.createdAt ?: Long.MAX_VALUE }.thenBy { it.orderId })
+            estimatedStops.addAll(remaining.sortedWith(
+                compareBy<OrderRecord> { it.createdAt ?: Long.MAX_VALUE }.thenBy { it.orderId }
+            ))
+            alreadyPicked + estimatedStops
         }
 
         val destinationLat = trip.customerLat
