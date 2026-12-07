@@ -1,4 +1,5 @@
 name: Cloudflare Worker Syntax Check
+# The Rider Worker intentionally mirrors the canonical Customer Worker source.
 
 on:
   push:
