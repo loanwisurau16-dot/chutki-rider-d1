@@ -62,6 +62,8 @@ jobs:
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
       - name: Grouped Rider dispatch, pass and suspension regression tests
         run: node --test cloudflare-backend/tests/auto-rider-dispatch.test.mjs cloudflare-backend/tests/checkout-group-rider-assignment.test.mjs
+      - name: Whole-checkout Rider acceptance regression tests
+        run: node --test cloudflare-backend/tests/rider-accept-checkout-group.test.mjs
       - name: Admin manual Rider assignment group integrity regression tests
         run: node --test cloudflare-backend/tests/admin-manual-rider-assignment.test.mjs
       - name: Checkout group metadata contract tests for Rider, Store and Admin
@@ -95,7 +97,7 @@ jobs:
           const accept = extract('if(url.pathname==="/api/rider/accept-orders"', '// RIDER: PASS A PRE-PICKUP TRIP');
           const pass = extract('if(url.pathname==="/api/rider/pass-orders"', '// RIDER: START THE DELIVERY LEG');
           const transit = extract('if(url.pathname==="/api/rider/start-transit"', '// RIDER: COMPLETE MULTIPLE ASSIGNED DELIVERIES');
-          assert.ok(accept.includes('env.DB.batch(statements)') && accept.includes('RIDER_ACCEPT_GUARD'), 'Accept trip must commit all orders atomically');
+          assert.ok(accept.includes('env.DB.batch(statements)') && accept.includes('RIDER_ACCEPT_GROUP_GUARD'), 'Accept trip must commit all orders atomically');
           assert.ok(pass.includes('env.DB.batch(statements)') && pass.includes('RIDER_PASS_GROUP_GUARD'), 'Pass/reassign must commit the complete checkout group and events atomically');
           assert.ok(pass.includes('const passableStatuses=["placed","confirmed","preparing","ready_for_pickup"]') && pass.includes('!passableStatuses.includes(String(row.status||"").toLowerCase())'), 'Only active pre-pickup orders may be passed; cancelled/rejected/picked-up/completed states are excluded by allowlist');
           assert.ok(pass.includes('INSERT INTO order_events') && pass.includes('updated_at=?'), 'Pass/reassign audit events must be part of the same guarded batch');
