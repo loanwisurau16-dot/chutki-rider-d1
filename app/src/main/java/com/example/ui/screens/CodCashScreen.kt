@@ -30,6 +30,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +48,7 @@ import com.example.R
 import com.example.data.AdminSettings
 import com.example.data.SettlementRecord
 import com.example.ui.components.StatusPill
+import com.example.ui.components.RiderSearchFilterBar
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CrimsonDanger
 import com.example.ui.theme.EmeraldBright
@@ -64,6 +69,19 @@ fun CodCashScreen(
     settlements: List<SettlementRecord>,
     onOpenDepositModal: () -> Unit
 ) {
+    var settlementSearch by remember { mutableStateOf("") }
+    var settlementFilter by remember { mutableStateOf("ALL") }
+    val filteredSettlements = remember(settlements, settlementSearch, settlementFilter) {
+        val query = settlementSearch.trim().lowercase()
+        settlements.filter { settlement ->
+            val status = settlement.status.trim().uppercase()
+            val matchesStatus = settlementFilter == "ALL" || status == settlementFilter
+            val searchable = "${settlement.id} ${settlement.utr} ${settlement.mode} ${settlement.status} ${settlement.amount}"
+                .lowercase()
+            matchesStatus && (query.isBlank() || searchable.contains(query))
+        }
+    }
+
     val maxLimit = adminSettings.maxRiderCashLimit.coerceAtLeast(1.0)
     val usageRatio = (netCashInHand / maxLimit).toFloat().coerceIn(0f, 1f)
     val barColor = when {
@@ -202,6 +220,22 @@ fun CodCashScreen(
                 color = TextPrimary
             )
         }
+        item {
+            RiderSearchFilterBar(
+                searchValue = settlementSearch,
+                onSearchChange = { settlementSearch = it },
+                searchPlaceholder = "Search settlement ID, UTR, mode or amount...",
+                selectedFilter = settlementFilter,
+                onFilterChange = { settlementFilter = it },
+                filterOptions = listOf(
+                    "ALL" to "All",
+                    "PENDING" to "Pending",
+                    "APPROVED" to "Approved",
+                    "REJECTED" to "Rejected"
+                ),
+                testTag = "cod_settlements"
+            )
+        }
         if (settlements.isEmpty()) {
             item {
                 Surface(
@@ -235,8 +269,12 @@ fun CodCashScreen(
                     }
                 }
             }
+        } else if (filteredSettlements.isEmpty()) {
+            item {
+                Text("No COD settlement records match this search or status.", color = TextMuted)
+            }
         } else {
-            items(settlements, key = { "set_${it.id}" }) { s ->
+            items(filteredSettlements, key = { "set_${it.id}" }) { s ->
                 Surface(
                     color = TerminalSurface,
                     shape = RoundedCornerShape(12.dp),
