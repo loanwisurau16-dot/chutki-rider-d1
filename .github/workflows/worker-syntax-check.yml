@@ -68,6 +68,8 @@ jobs:
         run: node --test cloudflare-backend/tests/trip-earnings.test.mjs
       - name: Full-ledger Admin financial summary regression tests
         run: node --test cloudflare-backend/tests/admin-financial-summary.test.mjs
+      - name: Admin Rider lifetime COD ledger regression tests
+        run: node --test cloudflare-backend/tests/admin-rider-cod-ledger.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
       - name: Persistent Rider session refresh regression tests
