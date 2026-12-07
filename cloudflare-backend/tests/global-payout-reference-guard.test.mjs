@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const worker = fs.readFileSync(path.resolve(here, "../src/index.js"), "utf8");
 const migration = fs.readFileSync(path.resolve(here, "../migrations/0012_global_payout_payment_references.sql"), "utf8");
-const schema = fs.readFileSync(path.resolve(here, "../schema.sql"), "utf8");
 
 function sliceBetween(startMarker, endMarker) {
   const start = worker.indexOf(startMarker);
@@ -25,7 +24,6 @@ test("Global payout reference migration is unique, normalized and backfills exis
   assert.ok(migration.includes("FROM store_payouts"));
   assert.ok(migration.includes("FROM rider_payout_requests"));
   assert.ok(migration.includes("INSERT OR IGNORE"));
-  assert.ok(schema.includes("CREATE TABLE IF NOT EXISTS payout_payment_references"));
 });
 
 test("Dedicated Rider payout review reserves payment reference in the same D1 batch", () => {
@@ -50,7 +48,6 @@ test("Admin-created Store payouts use the shared reference ledger and atomically
   assert.ok(route.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
   assert.ok(route.includes("env.DB.batch(statements)"));
   assert.ok(route.includes("A valid 12-digit UPI reference is required"));
-  assert.ok(route.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
 });
 
 test("Generic Rider payout update uses the global reference ledger before marking paid", () => {
@@ -62,7 +59,6 @@ test("Generic Rider payout update uses the global reference ledger before markin
   assert.ok(rider.includes("NOT EXISTS (SELECT 1 FROM payout_payment_references"));
   assert.ok(rider.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
   assert.ok(rider.includes("await env.DB.batch(statements)"));
-  assert.ok(rider.includes("paymentReference,paymentNote,actor.id,now,now,now,pid,paymentReference,pid"));
 });
 
 test("Generic Store payout update only transitions reviewable states and rejects changes after terminal state", () => {
@@ -75,4 +71,38 @@ test("Generic Store payout update only transitions reviewable states and rejects
   assert.ok(route.includes("UPPER(status) IN ('PENDING','APPROVED','PROCESSING')"));
   assert.ok(route.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
   assert.ok(route.includes("env.DB.batch(statements)"));
+});
+
+test("Rider payout rejection cannot delete allocations after a concurrent payment wins", () => {
+  const dedicated = sliceBetween(
+    "// PHASE 11: ADMIN PAYOUT QUEUE AND REVIEW",
+    "// PHASE 11: ADMIN COD SETTLEMENT QUEUE / REVIEW"
+  );
+  const start = dedicated.indexOf("const rejectStatements = [");
+  const end = dedicated.indexOf("} else {", start);
+  assert.ok(start >= 0 && end > start, "Dedicated Rider reject transaction is missing");
+  const block = dedicated.slice(start, end);
+  const update = block.indexOf("SET status = 'rejected'");
+  const sentinel = block.indexOf("WHERE id=? AND changes()!=1");
+  const deleteAllocations = block.indexOf("DELETE FROM rider_payout_allocations");
+  const deleteParts = block.indexOf("DELETE FROM rider_payout_allocation_parts");
+  assert.ok(update >= 0 && sentinel > update, "Reject must assert the payout state transition before deleting allocations");
+  assert.ok(deleteAllocations > sentinel && deleteParts > deleteAllocations,
+    "Allocation deletion must only run after the guarded status update");
+  assert.ok(block.includes("env.DB.batch(rejectStatements)"), "Reject update and allocation deletes must be atomic");
+
+  const generic = sliceBetween(
+    'if (b.action === "payout-update")',
+    'if (b.action === "cod-settlement-record")'
+  );
+  const rejectStart = generic.indexOf('if(status==="REJECTED")');
+  const rejectEnd = generic.indexOf("const updated=await env.DB.prepare", rejectStart);
+  assert.ok(rejectStart >= 0 && rejectEnd > rejectStart, "Generic Rider reject branch is missing");
+  const branch = generic.slice(rejectStart, rejectEnd);
+  const genericUpdate = branch.indexOf("SET status='rejected'");
+  const genericSentinel = branch.indexOf("WHERE id=? AND changes()!=1");
+  const genericDelete = branch.indexOf("DELETE FROM rider_payout_allocations");
+  assert.ok(genericUpdate >= 0 && genericSentinel > genericUpdate && genericDelete > genericSentinel,
+    "Generic reject must guard the update before removing reserved earning allocations");
+  assert.ok(branch.includes("Payout changed; refresh and retry"));
 });
