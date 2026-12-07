@@ -73,6 +73,17 @@ CREATE TABLE IF NOT EXISTS refund_requests (id TEXT PRIMARY KEY,order_id TEXT NO
 
 CREATE TABLE IF NOT EXISTS rider_agreement_acceptances (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, agreement_version TEXT NOT NULL, agreement_hash TEXT, agreement_title TEXT, privacy_title TEXT, accepted_at TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
 
+CREATE TABLE IF NOT EXISTS rider_cod_settlement_allocations (
+  id TEXT PRIMARY KEY,
+  settlement_id TEXT NOT NULL REFERENCES rider_cod_settlements(id) ON DELETE RESTRICT,
+  order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+  amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(settlement_id,order_id)
+);
+CREATE INDEX IF NOT EXISTS idx_rider_cod_allocations_order ON rider_cod_settlement_allocations(order_id);
+CREATE INDEX IF NOT EXISTS idx_rider_cod_allocations_settlement ON rider_cod_settlement_allocations(settlement_id);
+
 CREATE TABLE IF NOT EXISTS rider_cod_settlements (   id TEXT PRIMARY KEY,   rider_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,   amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),   payment_reference TEXT,   rider_note TEXT,   status TEXT NOT NULL DEFAULT 'pending'     CHECK (status IN ('pending', 'verified', 'rejected')),   admin_note TEXT,   verified_by TEXT REFERENCES users(id) ON DELETE SET NULL,   verified_at TEXT,   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP );
 
 CREATE TABLE IF NOT EXISTS rider_feedback (id TEXT PRIMARY KEY, rider_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT, phone TEXT, subject TEXT, message TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', admin_reply TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
