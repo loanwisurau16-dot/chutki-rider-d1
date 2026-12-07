@@ -242,11 +242,20 @@ object RiderEarningsCalculator {
         val allLegsValid = legDistances.isNotEmpty() && legDistances.all {
             it != null && it.isFinite() && it >= 0.0
         }
+        val legacySavedDistances = targetOrders.map { order ->
+            order.distanceKm?.takeIf { it.isFinite() && it >= 0.0 }
+        }
+        val allLegacyDistancesPresent = legacySavedDistances.isNotEmpty() &&
+            legacySavedDistances.all { it != null }
         val multiplier = settings.distanceRoadMultiplier
             .takeIf { it.isFinite() && it in 0.1..5.0 } ?: 1.0
-        val totalDistance = if (allLegsValid) {
-            round2(legDistances.sumOf { it ?: 0.0 } * multiplier)
-        } else null
+        val totalDistance = when {
+            allLegsValid -> round2(legDistances.sumOf { it ?: 0.0 } * multiplier)
+            // Older delivered records have per-order distance but no saved earning.
+            // Treat those values as a legacy route estimate and still apply one trip minimum.
+            allLegacyDistancesPresent -> round2(legacySavedDistances.sumOf { it ?: 0.0 })
+            else -> null
+        }
         val extraKm = if (totalDistance != null && settings.distanceEarningsEnabled && perKmRate > 0.0) {
             ceil((totalDistance - includedKm).coerceAtLeast(0.0))
         } else 0.0
