@@ -26,6 +26,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.RiderProfile
 import com.example.data.RiderRating
+import com.example.ui.components.RiderSearchFilterBar
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.TerminalBorder
 import com.example.ui.theme.TerminalCard
@@ -52,6 +57,17 @@ fun RatingsScreen(
     rider: RiderProfile,
     ratings: List<RiderRating>
 ) {
+    var ratingSearch by remember { mutableStateOf("") }
+    var ratingFilter by remember { mutableStateOf("ALL") }
+    val filteredRatings = remember(ratings, ratingSearch, ratingFilter) {
+        val query = ratingSearch.trim().lowercase()
+        ratings.filter { rating ->
+            val matchesStars = ratingFilter == "ALL" || rating.rating.toString() == ratingFilter
+            val searchable = "${rating.id} ${rating.customerName} ${rating.comment}".lowercase()
+            matchesStars && (query.isBlank() || searchable.contains(query))
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -184,6 +200,24 @@ fun RatingsScreen(
                 color = TextPrimary
             )
         }
+        item {
+            RiderSearchFilterBar(
+                searchValue = ratingSearch,
+                onSearchChange = { ratingSearch = it },
+                searchPlaceholder = "Search customer name, review or rating ID...",
+                selectedFilter = ratingFilter,
+                onFilterChange = { ratingFilter = it },
+                filterOptions = listOf(
+                    "ALL" to "All stars",
+                    "5" to "5 stars",
+                    "4" to "4 stars",
+                    "3" to "3 stars",
+                    "2" to "2 stars",
+                    "1" to "1 star"
+                ),
+                testTag = "rider_ratings"
+            )
+        }
 
         if (ratings.isEmpty()) {
             item {
@@ -212,8 +246,12 @@ fun RatingsScreen(
                     }
                 }
             }
+        } else if (filteredRatings.isEmpty()) {
+            item {
+                Text("No reviews match this search or star filter.", color = TextMuted)
+            }
         } else {
-            items(ratings, key = { it.id.ifBlank { "${it.customerName}_${it.createdAt}" } }) { r ->
+            items(filteredRatings, key = { it.id.ifBlank { "${it.customerName}_${it.createdAt}" } }) { r ->
                 Surface(
                     color = TerminalSurface,
                     shape = RoundedCornerShape(14.dp),
