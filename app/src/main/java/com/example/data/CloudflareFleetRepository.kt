@@ -1175,6 +1175,7 @@ private fun parseOrders(raw: Any): Map<String, OrderRecord> {
             pickupOtp = obj.strOrNull("pickupOtp") ?: obj.strOrNull("pickupCode"),
             pickupOtpHash = obj.strOrNull("pickupOtpHash"),
             pickupVerified = obj.boolOrDefault("pickupVerified", false),
+            pickupVerifiedAt = obj.longOrNull("pickupVerifiedAt"),
             cancellationLocked = obj.boolOrDefault("cancellationLocked", false),
             deliveryOtp = obj.strOrNull("deliveryOtp"),
             deliveryOtpHash = obj.strOrNull("deliveryOtpHash"),
