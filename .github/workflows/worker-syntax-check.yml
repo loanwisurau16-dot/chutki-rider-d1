@@ -94,6 +94,8 @@ jobs:
         run: node --test cloudflare-backend/tests/checkout-group-panel-sync.test.mjs
       - name: One-minimum multi-store Rider earning regression tests
         run: node --test cloudflare-backend/tests/trip-earnings.test.mjs
+      - name: Rider earnings reconciliation minimum and checkout-group guard tests
+        run: node --test cloudflare-backend/tests/rider-earnings-reconciliation-guard.test.mjs
       - name: Full-ledger Admin financial summary regression tests
         run: node --test cloudflare-backend/tests/admin-financial-summary.test.mjs
       - name: Atomic Store payout balance and duplicate reference regression tests
