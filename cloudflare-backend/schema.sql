@@ -232,6 +232,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_store_applications_pending_email ON store_
 CREATE INDEX IF NOT EXISTS idx_store_applications_status_created ON store_applications(status,created_at);
 
 CREATE INDEX IF NOT EXISTS idx_store_payouts_status ON store_payouts(status, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_store_payouts_unique_paid_reference ON store_payouts(lower(payment_reference)) WHERE UPPER(status)='PAID' AND TRIM(payment_reference)<>'';
+
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_wallet_requests_active_deposit_utr ON wallet_requests(lower(utr)) WHERE type='DEPOSIT' AND status IN ('PENDING','APPROVED') AND utr <> '';
 
