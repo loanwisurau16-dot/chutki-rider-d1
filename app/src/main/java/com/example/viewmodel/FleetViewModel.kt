@@ -1854,12 +1854,18 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     deliveryProofPhoto = deliveryProofPhoto
                 )
             }
-                .onSuccess {
+                .onSuccess { result ->
                     guard.fails = 0
                     guard.lockedUntilMs = 0L
                     closeModal()
+                    val serverEarningPaise = result.optLong("tripEarningPaise", -1L)
+                    val displayedTripEarning = if (serverEarningPaise >= 0L) {
+                        serverEarningPaise / 100.0
+                    } else {
+                        tripEarnedTotal
+                    }
                     showToast(
-                        "PIN Verified! Trip Completed (+${RiderEarningsCalculator.formatRupees(tripEarnedTotal)})!",
+                        "PIN Verified! Trip Completed (+${RiderEarningsCalculator.formatRupees(displayedTripEarning)})!",
                         ToastType.SUCCESS
                     )
                 }.onFailure { err ->
