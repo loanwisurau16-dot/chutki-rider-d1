@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -44,12 +46,15 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MedicalServices
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -127,6 +132,50 @@ fun ActiveTripsScreen(
     onOpenSosModal: (String) -> Unit
 ) {
     var showQuickQrScanner by remember { mutableStateOf(false) }
+    var tripSearch by remember { mutableStateOf("") }
+    var tripFilter by remember { mutableStateOf("ALL") }
+    val tripFilterOptions = listOf(
+        "ALL" to "All Trips",
+        "NEW" to "New",
+        "ACCEPTED" to "Accepted",
+        "POST_PICKUP" to "Post-pickup",
+        "SOS" to "SOS / Attention"
+    )
+    val filteredActiveTrips = remember(activeTrips, tripSearch, tripFilter, stores) {
+        val query = tripSearch.trim().lowercase()
+        activeTrips.filter { trip ->
+            val postPickupLocked = SecurityUtils.isTripPostPickupLocked(trip)
+            val accepted = trip.orders.all { it.riderAccepted == true }
+            val isNew = !accepted && !postPickupLocked
+            val hasAttention = trip.emergencyAlert || trip.orders.any { order ->
+                order.emergencyAlert ||
+                    order.cancellationRequested ||
+                    order.status in setOf("CANCELLATION_REQUESTED", "EMERGENCY_INVESTIGATION")
+            }
+            val matchesFilter = when (tripFilter) {
+                "NEW" -> isNew
+                "ACCEPTED" -> accepted && !postPickupLocked
+                "POST_PICKUP" -> postPickupLocked
+                "SOS" -> hasAttention
+                else -> true
+            }
+            val searchable = buildString {
+                append(trip.tripId).append(' ')
+                append(trip.customerUid).append(' ')
+                append(trip.phone).append(' ')
+                append(trip.address).append(' ')
+                append(trip.paymentMode).append(' ')
+                trip.orders.forEach { order ->
+                    append(order.orderId).append(' ')
+                    append(order.batchGroupId).append(' ')
+                    append(order.restaurantId).append(' ')
+                    append(order.phone).append(' ')
+                    append(order.address).append(' ')
+                }
+            }.lowercase()
+            matchesFilter && (query.isBlank() || searchable.contains(query))
+        }
+    }
 
     if (showQuickQrScanner) {
         OrderQrScannerDialog(
@@ -201,7 +250,39 @@ fun ActiveTripsScreen(
             }
         }
 
-        if (activeTrips.isEmpty()) {
+        item(key = "active_trip_search_filter") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = tripSearch,
+                    onValueChange = { tripSearch = it },
+                    modifier = Modifier.fillMaxWidth().testTag("active_trip_search_input"),
+                    singleLine = true,
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    placeholder = { Text("Search trip ID, order ID, phone, address or Store...") },
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    tripFilterOptions.forEach { (value, label) ->
+                        FilterChip(
+                            selected = tripFilter == value,
+                            onClick = { tripFilter = value },
+                            label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.testTag("active_trip_filter_${value.lowercase()}")
+                        )
+                    }
+                }
+                Text(
+                    text = "Showing ${filteredActiveTrips.size} of ${activeTrips.size} active trips",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMuted
+                )
+            }
+        }
+
+        if (filteredActiveTrips.isEmpty()) {
             item(key = "empty_trips_state") {
                 Box(
                     modifier = Modifier
@@ -218,13 +299,13 @@ fun ActiveTripsScreen(
                         )
                         Spacer(Modifier.height(14.dp))
                         Text(
-                            text = stringResource(R.string.empty_trips_title),
+                            text = if (activeTrips.isEmpty()) stringResource(R.string.empty_trips_title) else "No Matching Trips",
                             style = MaterialTheme.typography.titleMedium,
                             color = TextPrimary
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = stringResource(R.string.empty_trips_subtitle),
+                            text = if (activeTrips.isEmpty()) stringResource(R.string.empty_trips_subtitle) else "Try a different Trip ID, phone, address or status filter.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = TextMuted,
                             textAlign = TextAlign.Center
@@ -233,7 +314,7 @@ fun ActiveTripsScreen(
                 }
             }
         } else {
-            items(activeTrips, key = { it.tripId }) { trip ->
+            items(filteredActiveTrips, key = { it.tripId }) { trip ->
                 val isAccepted = trip.orders.all { it.riderAccepted == true }
                 val isPostPickupLocked = SecurityUtils.isTripPostPickupLocked(trip)
                 if (!isAccepted && !isPostPickupLocked) {
