@@ -1239,6 +1239,96 @@ async function getStoreUnpaidBalancePaise(env, storeId) {
   };
 }
 
+// Allocate a verified Rider COD handover against the oldest delivered COD orders.
+// Partial allocations remain attached to the order; Store revenue becomes payable only
+// after the complete customer-collected amount for that order reaches the company.
+async function appendCodSettlementAllocationStatements(env, statements, settlementId, riderId, amountPaise, now) {
+  const eligible = await env.DB.prepare(`
+    SELECT o.id
+    FROM orders o
+    WHERE o.rider_id=?
+      AND LOWER(o.status)='delivered'
+      AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND o.total_paise > COALESCE((
+        SELECT SUM(a.amount_paise)
+        FROM rider_cod_settlement_allocations a
+        WHERE a.order_id=o.id
+      ),0)
+    ORDER BY o.created_at ASC,o.id ASC
+  `).bind(riderId).all();
+
+  for (const order of eligible.results || []) {
+    statements.push(env.DB.prepare(`
+      INSERT INTO rider_cod_settlement_allocations(
+        id,settlement_id,order_id,amount_paise,created_at
+      )
+      SELECT ?,s.id,o.id,
+        MIN(
+          MAX(0,o.total_paise-COALESCE((
+            SELECT SUM(a.amount_paise)
+            FROM rider_cod_settlement_allocations a
+            WHERE a.order_id=o.id
+          ),0)),
+          MAX(0,s.amount_paise-COALESCE((
+            SELECT SUM(a.amount_paise)
+            FROM rider_cod_settlement_allocations a
+            WHERE a.settlement_id=s.id
+          ),0))
+        ),?
+      FROM orders o
+      JOIN rider_cod_settlements s ON s.id=?
+      WHERE o.id=? AND o.rider_id=? AND s.rider_id=? AND LOWER(s.status)='verified'
+        AND LOWER(o.status)='delivered' AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      GROUP BY o.id,s.id
+      HAVING MIN(
+        MAX(0,o.total_paise-COALESCE((
+          SELECT SUM(a.amount_paise)
+          FROM rider_cod_settlement_allocations a
+          WHERE a.order_id=o.id
+        ),0)),
+        MAX(0,s.amount_paise-COALESCE((
+          SELECT SUM(a.amount_paise)
+          FROM rider_cod_settlement_allocations a
+          WHERE a.settlement_id=s.id
+        ),0))
+      )>0
+    `).bind(
+      crypto.randomUUID(),now,settlementId,order.id,riderId,riderId
+    ));
+  }
+
+  // The settlement and its order allocations must reconcile to the exact paise.
+  // A failed guard aborts the entire D1 batch, including the status verification.
+  statements.push(env.DB.prepare(`
+    INSERT INTO payments(id,order_id,gateway,amount_paise)
+    SELECT 'COD_ALLOC_GUARD',NULL,NULL,NULL
+    WHERE COALESCE((
+      SELECT SUM(amount_paise)
+      FROM rider_cod_settlement_allocations
+      WHERE settlement_id=?
+    ),0) <> COALESCE((
+      SELECT amount_paise
+      FROM rider_cod_settlements
+      WHERE id=? AND LOWER(status)='verified'
+    ),-1)
+  `).bind(settlementId,settlementId));
+
+  // A COD order only enters Store payable and collected-revenue ledgers after
+  // verified handovers have covered its full customer total.
+  statements.push(env.DB.prepare(`
+    UPDATE orders
+    SET payment_status='paid',updated_at=?
+    WHERE rider_id=?
+      AND LOWER(status)='delivered'
+      AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND total_paise<=COALESCE((
+        SELECT SUM(all_alloc.amount_paise)
+        FROM rider_cod_settlement_allocations all_alloc
+        WHERE all_alloc.order_id=orders.id
+      ),0)
+  `).bind(now,riderId));
+}
+
 async function getRiderPaymentLimits(env) {
   const keys = ["minRiderPayout", "maxRiderPayout", "minRiderCodDeposit", "maxRiderCodDeposit"];
   const placeholders = keys.map(() => "?").join(",");
@@ -2938,10 +3028,20 @@ export default {
         if (action === "refund_request") {
           const enabledRow=await env.DB.prepare("SELECT value FROM app_settings WHERE key='allowRefundRequests'").first();
           try { if(enabledRow && JSON.parse(enabledRow.value)===false) return response({success:false,message:"Refund requests are disabled by Admin"},403); } catch {}
-          const orderId=String(body.orderId||"");
-          const order=await env.DB.prepare("SELECT id,store_id,total_paise,status FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
+          const orderId=String(body.orderId||"").trim();
+          const order=await env.DB.prepare("SELECT id,store_id,total_paise,status,payment_status,payment_method FROM orders WHERE id=? AND customer_id=?").bind(orderId,uid).first();
           if(!order) return response({success:false,message:"Order not found"},404);
-          const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise:order.total_paise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
+          const orderStatus=String(order.status||"").toLowerCase();
+          const paymentStatus=String(order.payment_status||"").toLowerCase();
+          const paymentMethod=String(order.payment_method||"").toUpperCase();
+          const settledPayment=["paid","verified","completed"].includes(paymentStatus);
+          const deliveredCod=orderStatus==="delivered" && (paymentStatus==="cod" || ["COD","CASH","CASH_ON_DELIVERY"].includes(paymentMethod));
+          const eligibleRefund=(orderStatus==="delivered" && (settledPayment||deliveredCod)) ||
+            (orderStatus==="cancelled" && settledPayment);
+          if(!eligibleRefund) return response({success:false,message:"Refund requests are available only for delivered orders with confirmed payment, or cancelled prepaid orders"},409);
+          const amountPaise=Number(order.total_paise);
+          if(!Number.isSafeInteger(amountPaise)||amountPaise<=0) return response({success:false,message:"Order refund amount is invalid"},409);
+          const payload={id,orderId,customerId:uid,storeId:order.store_id,amountPaise,reason:String(body.reason||"").slice(0,120),method:String(body.method||"WALLET"),note:String(body.note||"").slice(0,300),status:"REQUESTED",createdAt:now};
           // One active/approved refund per order: enforce this in the INSERT itself,
           // not only in a preceding read, so concurrent retries cannot create duplicates.
           const created=await env.DB.prepare(`
@@ -5817,9 +5917,31 @@ if (
         const note = String(body.admin_note || "").trim();
         if (!id || !["verify", "reject"].includes(action) || note.length > 1000) return response({ success: false, message: "Invalid settlement review request" }, 400);
         const now = new Date().toISOString();
-        const result = await env.DB.prepare("UPDATE rider_cod_settlements SET status = ?, admin_note = ?, verified_by = ?, verified_at = ?, updated_at = ? WHERE id = ? AND status = 'pending'").bind(action === "verify" ? "verified" : "rejected", note || null, authResult.user.id, now, now, id).run();
-        if (result.meta.changes !== 1) return response({ success: false, message: "Pending settlement not found or already reviewed" }, 409);
-        return response({ success: true, message: action === "verify" ? "COD settlement verified" : "COD settlement rejected" });
+        const settlement=await env.DB.prepare("SELECT id,rider_id,amount_paise,status FROM rider_cod_settlements WHERE id=? LIMIT 1").bind(id).first();
+        if(!settlement || String(settlement.status||"").toLowerCase()!=="pending") {
+          return response({success:false,message:"Pending settlement not found or already reviewed"},409);
+        }
+        const dbStatus=action==="verify"?"verified":"rejected";
+        const statements=[
+          env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=?,updated_at=? WHERE id=? AND status='pending'")
+            .bind(dbStatus,note||null,authResult.user.id,now,now,id),
+          env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_QUEUE_GUARD',NULL,NULL,NULL WHERE changes()!=1")
+        ];
+        if(action==="verify") {
+          await appendCodSettlementAllocationStatements(env,statements,id,settlement.rider_id,Number(settlement.amount_paise||0),now);
+        }
+        statements.push(audit("COD_SETTLEMENT_"+action.toUpperCase(),"rider_cod_settlement",id,{}));
+        try {
+          const out=await env.DB.batch(statements);
+          if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Pending settlement changed; refresh and retry"},409);
+        } catch(error) {
+          const message=String(error?.message||error).toLowerCase();
+          if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+            return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
+          }
+          throw error;
+        }
+        return response({success:true,message:action==="verify"?"COD settlement verified and allocated to delivered orders":"COD settlement rejected"});
       } catch (error) {
         return response({ success: false, message: "Could not review COD settlement" }, 500);
       }
@@ -7646,7 +7768,18 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             WHERE path=? AND json_extract(value_json,'$.status')='REQUESTED'
               AND (
                 ?=0 OR (
-                  EXISTS(SELECT 1 FROM orders WHERE id=? AND customer_id=? AND total_paise>=?)
+                  EXISTS(
+                    SELECT 1 FROM orders
+                    WHERE id=? AND customer_id=? AND total_paise>=?
+                      AND (
+                        (LOWER(status)='delivered' AND (
+                          LOWER(payment_status) IN ('paid','verified','completed')
+                          OR LOWER(payment_status)='cod'
+                          OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                        ))
+                        OR (LOWER(status)='cancelled' AND LOWER(payment_status) IN ('paid','verified','completed'))
+                      )
+                  )
                   AND NOT EXISTS (
                     SELECT 1 FROM admin_documents existing
                     WHERE existing.path LIKE 'refund_requests/%' AND existing.path<>?
@@ -7948,24 +8081,88 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           return response({success:true});
         }
         if (b.action === "cod-settlement-record") {
-          const riderId=id(b.riderId),amount=Math.round(Number(b.amount)*100),ref=note(b.reference)||"ADMIN_CASH_COLLECT";
+          const riderId=id(b.riderId),amount=Math.round(Number(b.amount)*100);
           if(!riderId||!Number.isSafeInteger(amount)||amount<=0) return response({success:false,message:"Invalid rider settlement"},400);
           const rid=crypto.randomUUID();
-          await env.DB.batch([
-            env.DB.prepare("INSERT INTO rider_cod_settlements(id,rider_id,amount_paise,payment_reference,rider_note,status,admin_note,verified_by,verified_at,created_at,updated_at) VALUES(?,?,?,?,?,'verified',?,?,?, ?,?)").bind(rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),actor.email||actor.id,now,now,now),
-            env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
-            audit("COD_SETTLEMENT_RECORDED","rider_cod_settlement",rid,{riderId,amount_paise:amount,reference:ref})
-          ]);
+          // Manual cash records need their own unique reference. A shared constant
+          // made the second Admin cash handover collide with the global unique UTR index.
+          const ref=note(b.reference)||("ADMIN_CASH_COLLECT_"+rid);
+          const duplicate=await env.DB.prepare("SELECT id FROM rider_cod_settlements WHERE payment_reference=? LIMIT 1").bind(ref).first();
+          if(duplicate) return response({success:false,message:"This COD settlement reference has already been recorded"},409);
+          try {
+            const statements=[
+              env.DB.prepare(`
+                INSERT INTO rider_cod_settlements(
+                  id,rider_id,amount_paise,payment_reference,rider_note,status,admin_note,
+                  verified_by,verified_at,created_at,updated_at
+                )
+                SELECT ?,?,?,?,?,'verified',?,?,?,?,?
+                WHERE EXISTS(SELECT 1 FROM users WHERE id=? AND role='rider')
+                  AND EXISTS(SELECT 1 FROM rider_profiles WHERE rider_id=?)
+                  AND ? <= MAX(0,
+                    COALESCE((SELECT SUM(total_paise) FROM orders
+                      WHERE rider_id=? AND LOWER(status)='delivered'
+                        AND (LOWER(COALESCE(payment_status,''))='cod'
+                          OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0)
+                    - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                      WHERE rider_id=? AND LOWER(status) IN ('verified','approved')),0)
+                    - COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
+                      WHERE rider_id=? AND LOWER(status)='pending'),0)
+                  )
+              `).bind(
+                rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),
+                actor.email||actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
+              ),
+              env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_SETTLEMENT_GUARD',NULL,NULL,NULL WHERE changes()!=1"),
+              env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
+              audit("COD_SETTLEMENT_RECORDED","rider_cod_settlement",rid,{riderId,amount_paise:amount,reference:ref})
+            ];
+            await appendCodSettlementAllocationStatements(env,statements,rid,riderId,amount,now);
+            const results=await env.DB.batch(statements);
+            if(Number(results?.[0]?.meta?.changes||0)!==1) {
+              return response({success:false,message:"Recorded COD amount exceeds the Rider's remaining delivered COD cash or Rider is unavailable"},409);
+            }
+          } catch(error) {
+            const message=String(error?.message||error).toLowerCase();
+            if(message.includes("rider_cod_settlements.payment_reference")) {
+              return response({success:false,message:"This COD settlement reference has already been recorded"},409);
+            }
+            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+              return response({success:false,message:"COD handover is higher than the remaining delivered COD balance or could not be allocated. Refresh the Rider cash ledger and retry."},409);
+            }
+            throw error;
+          }
           return response({success:true,settlementId:rid});
         }
         if (b.action === "cod-settlement") {
           const sid=id(b.settlementId),status=String(b.status||"APPROVED").toUpperCase();
           if(!sid||!["APPROVED","VERIFIED","REJECTED","PENDING"].includes(status)) return response({success:false,message:"Invalid settlement"},400);
           const dbStatus=status==="APPROVED"||status==="VERIFIED"?"verified":status.toLowerCase();
-          const res=await env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=CASE WHEN ?='verified' THEN ? ELSE verified_at END,updated_at=? WHERE id=?").bind(dbStatus,note(b.adminNote),actor.email||actor.id,dbStatus,now,now,sid).run();
-          if(!res.meta.changes) return response({success:false,message:"Settlement not found"},404);
-          await audit("COD_SETTLEMENT_"+status,"rider_cod_settlement",sid,{});
-          return response({success:true});
+          const settlement=await env.DB.prepare("SELECT id,rider_id,amount_paise,status FROM rider_cod_settlements WHERE id=? LIMIT 1").bind(sid).first();
+          if(!settlement) return response({success:false,message:"Settlement not found"},404);
+          if(String(settlement.status||"").toLowerCase()!=="pending") {
+            return response({success:false,message:"Only pending COD settlements can be reviewed; verified or rejected cash records are final"},409);
+          }
+          const statements=[
+            env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=CASE WHEN ?='verified' THEN ? ELSE verified_at END,updated_at=? WHERE id=? AND status='pending'")
+              .bind(dbStatus,note(b.adminNote),actor.email||actor.id,dbStatus,now,now,sid),
+            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_REVIEW_GUARD',NULL,NULL,NULL WHERE changes()!=1")
+          ];
+          if(dbStatus==="verified") {
+            await appendCodSettlementAllocationStatements(env,statements,sid,settlement.rider_id,Number(settlement.amount_paise||0),now);
+          }
+          statements.push(audit("COD_SETTLEMENT_"+status,"rider_cod_settlement",sid,{}));
+          try {
+            const out=await env.DB.batch(statements);
+            if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Settlement changed; refresh and retry"},409);
+          } catch(error) {
+            const message=String(error?.message||error).toLowerCase();
+            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+              return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
+            }
+            throw error;
+          }
+          return response({success:true,allocatedToOrders:dbStatus==="verified"});
         }
         if (b.action === "rider-cod-restriction") {
           const uid=id(b.riderId),flag=b.flag===true,restrict=b.restrict===true;
@@ -8029,13 +8226,27 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if (!oid) return response({success:false,message:"Order ID required"},400);
 
           const order = await env.DB.prepare(
-            "SELECT id,customer_id,store_id,total_paise,status FROM orders WHERE id=? LIMIT 1"
+            "SELECT id,customer_id,store_id,total_paise,status,payment_status,payment_method,pickup_verified_at,cancellation_locked FROM orders WHERE id=? LIMIT 1"
           ).bind(oid).first();
           if (!order) return response({success:false,message:"Order not found"},404);
-          if (["delivered","cancelled"].includes(String(order.status).toLowerCase())) {
+          const orderStatus=String(order.status||"").toLowerCase();
+          const paymentStatus=String(order.payment_status||"").toLowerCase();
+          if (["delivered","cancelled"].includes(orderStatus)) {
             return response({success:false,message:"Order is already completed or cancelled"},409);
           }
+          if(refund) {
+            if(!order.customer_id || !Number.isSafeInteger(Number(order.total_paise)) || Number(order.total_paise)<=0 ||
+               !["paid","verified","completed"].includes(paymentStatus)) {
+              return response({success:false,message:"Refund blocked: this order has no confirmed prepaid collection. COD orders cannot be refunded before delivery confirmation."},409);
+            }
+          }
 
+          // Once pickup is verified, inventory is no longer physically at the Store.
+          // Admin may cancel the trip, but stock must not be increased until returned
+          // goods are physically checked in through a separate stock-return workflow.
+          const restoreInventory=Number(order.cancellation_locked||0)!==1 &&
+            !order.pickup_verified_at &&
+            !["picked_up","out_for_delivery"].includes(orderStatus);
           const eventId = crypto.randomUUID();
           const stmts = [
             env.DB.prepare(`
@@ -8043,8 +8254,8 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               SET status='cancelled',
                   payment_status=CASE WHEN ?=1 THEN 'refunded' ELSE payment_status END,
                   cancelled_by='ADMIN', cancel_reason=?, updated_at=?
-              WHERE id=? AND LOWER(status) NOT IN ('delivered','cancelled')
-            `).bind(refund?1:0,reason,now,oid),
+              WHERE id=? AND LOWER(status)=? AND LOWER(status) NOT IN ('delivered','cancelled')
+            `).bind(refund?1:0,reason,now,oid,orderStatus),
             env.DB.prepare(`
               INSERT INTO order_events (
                 id,order_id,actor_id,old_status,new_status,note,created_at
@@ -8053,8 +8264,11 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               FROM orders
               WHERE id=? AND status='cancelled' AND cancelled_by='ADMIN'
                 AND cancel_reason=? AND updated_at=? AND changes()=1
-            `).bind(eventId,actor.id,order.status,reason,now,oid,reason,now),
-            env.DB.prepare(`
+            `).bind(eventId,actor.id,order.status,reason,now,oid,reason,now)
+          ];
+
+          if(restoreInventory) {
+            stmts.push(env.DB.prepare(`
               UPDATE products
               SET stock=stock+COALESCE((
                 SELECT SUM(oi.quantity)
@@ -8064,9 +8278,9 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               WHERE store_id=?
                 AND id IN (SELECT product_id FROM order_items WHERE order_id=?)
                 AND EXISTS (SELECT 1 FROM order_events WHERE id=?)
-            `).bind(oid,now,order.store_id,oid,eventId),
+            `).bind(oid,now,order.store_id,oid,eventId));
             // Missing catalog rows must roll back cancellation and any partial restock.
-            env.DB.prepare(`
+            stmts.push(env.DB.prepare(`
               INSERT INTO payments (id,order_id,gateway,amount_paise)
               SELECT 'ADMIN_CANCEL_STOCK_GUARD',NULL,NULL,NULL
               WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)
@@ -8077,24 +8291,24 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                    WHERE oi.order_id=? AND p.store_id=?) !=
                   (SELECT COUNT(DISTINCT product_id) FROM order_items WHERE order_id=?)
                 )
-            `).bind(eventId,oid,order.store_id,oid)
-          ];
+            `).bind(eventId,oid,order.store_id,oid));
+          }
 
-          if (refund && order.customer_id && Number(order.total_paise)>0) {
+          if (refund) {
             const amount=Number(order.total_paise);
             stmts.push(env.DB.prepare(
-              "INSERT OR IGNORE INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)"
+              "INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)"
             ).bind(crypto.randomUUID(),order.customer_id,"CREDIT",amount,"Refund for cancelled order "+oid,"ORDER_REFUND",oid,actor.id,now,eventId));
             stmts.push(env.DB.prepare(
               "INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at"
             ).bind(order.customer_id,amount,now));
           }
-          stmts.push(audit("ORDER_CANCELLED","order",oid,{refund,amount_paise:refund?Number(order.total_paise):0,inventoryRestored:true}));
+          stmts.push(audit("ORDER_CANCELLED","order",oid,{refund,amount_paise:refund?Number(order.total_paise):0,inventoryRestored:restoreInventory,pickedUp:!restoreInventory}));
           const out=await env.DB.batch(stmts);
           if(out[0]?.meta?.changes!==1 || out[1]?.meta?.changes!==1) {
             return response({success:false,message:"Order changed; refresh and retry"},409);
           }
-          return response({success:true,refunded:refund,inventoryRestored:true});
+          return response({success:true,refunded:refund,inventoryRestored:restoreInventory});
         }
 
         if (b.action === "order-note-update") {
@@ -8115,29 +8329,34 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             return response({success:false,message:"Only pending, non-completed UPI payments can be reviewed"},409);
           }
           const groupId=String(selected.batch_group_id||"");
-          const group=await env.DB.prepare("SELECT id,status FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')").bind(groupId).all();
+          // Older single-store orders can have an empty batch_group_id. Treat
+          // each legacy row as its own checkout rather than grouping all blanks.
+          const reviewGroupKey=groupId||String(selected.id);
+          const groupFilter=groupId ? "batch_group_id=?" : "id=?";
+          const qualifiedGroupFilter=groupId ? "o.batch_group_id=?" : "o.id=?";
+          const group=await env.DB.prepare(`SELECT id,status FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')`).bind(reviewGroupKey).all();
           const groupRows=group.results||[];
           if(!groupRows.length) return response({success:false,message:"UPI order group is no longer reviewable"},409);
           const eventIds=groupRows.map(()=>crypto.randomUUID());
           const statements=[
-            env.DB.prepare("UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')")
-              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,groupId),
+            env.DB.prepare(`UPDATE orders SET payment_status=?,status=CASE WHEN ?=1 THEN status ELSE 'cancelled' END,cancelled_by=CASE WHEN ?=1 THEN cancelled_by ELSE 'ADMIN_FRAUD_CHECK' END,cancel_reason=CASE WHEN ?=1 THEN cancel_reason ELSE ? END,updated_at=? WHERE ${groupFilter} AND payment_method='UPI' AND payment_status='pending_verification' AND LOWER(status) NOT IN ('delivered','cancelled')`)
+              .bind(approve?"paid":"rejected",approve?1:0,approve?1:0,approve?1:0,reason,now,reviewGroupKey),
             // If a concurrent review changed any member of the group, force the D1 batch
             // to fail and roll back all order/payment/stock changes instead of leaving a partial group.
-            env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'UPI_REVIEW_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?) != ?")
-              .bind(groupId,approve?"paid":"rejected",now,groupRows.length)
+            env.DB.prepare(`INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'UPI_REVIEW_GUARD',NULL,NULL,NULL WHERE (SELECT COUNT(*) FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status=? AND updated_at=?) != ?`)
+              .bind(reviewGroupKey,approve?"paid":"rejected",now,groupRows.length)
           ];
           if(!approve) {
             for(let i=0;i<groupRows.length;i++) {
               const row=groupRows[i];
-              statements.push(env.DB.prepare("INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND batch_group_id=? AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?")
-                .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,groupId,now));
+              statements.push(env.DB.prepare(`INSERT INTO order_events(id,order_id,actor_id,old_status,new_status,note,created_at) SELECT ?,id,?,?,'cancelled',?,? FROM orders WHERE id=? AND ${groupId ? "batch_group_id=?" : "id=?"} AND status='cancelled' AND cancelled_by='ADMIN_FRAUD_CHECK' AND payment_status='rejected' AND updated_at=?`)
+                .bind(eventIds[i],actor.id,row.status,"UPI payment rejected: "+reason,now,row.id,reviewGroupKey,now));
             }
-            statements.push(env.DB.prepare("UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE o.batch_group_id=? AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)")
-              .bind(groupId,now,eventIds[0]));
+            statements.push(env.DB.prepare(`UPDATE products SET stock=stock+COALESCE((SELECT SUM(oi.quantity) FROM order_items oi JOIN orders o ON o.id=oi.order_id WHERE ${qualifiedGroupFilter} AND oi.product_id=products.id),0),updated_at=? WHERE EXISTS (SELECT 1 FROM order_events WHERE id=?)`)
+              .bind(reviewGroupKey,now,eventIds[0]));
           }
-          statements.push(env.DB.prepare("UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status=? AND updated_at=?)")
-            .bind(approve?"paid":"rejected",groupId,approve?"paid":"rejected",now));
+          statements.push(env.DB.prepare(`UPDATE payments SET status=? WHERE order_id IN (SELECT id FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status=? AND updated_at=?)`)
+            .bind(approve?"paid":"rejected",reviewGroupKey,approve?"paid":"rejected",now));
 
           // Release the cashback only after every UPI order in the checkout group
           // has been marked paid. A unique claim path makes retries/double-clicks safe.
@@ -8153,14 +8372,14 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             // Never credit those historical groups a second time.
             if(!legacyCashback && Number.isSafeInteger(cashbackPaise) && cashbackPaise>0) {
               const claimId=crypto.randomUUID();
-              const claimPath="upi_cashback/"+groupId;
+              const claimPath="upi_cashback/"+reviewGroupKey;
               const profilePath="customer/"+selected.customer_id+"/profile";
-              const marker=JSON.stringify({claimId,customerId:selected.customer_id,batchGroupId:groupId,amountPaise:cashbackPaise,createdAt:now});
+              const marker=JSON.stringify({claimId,customerId:selected.customer_id,batchGroupId:reviewGroupKey,amountPaise:cashbackPaise,createdAt:now});
               cashbackClaimStatementIndex=statements.length;
-              statements.push(env.DB.prepare("INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM orders WHERE batch_group_id=? AND payment_method='UPI' AND payment_status='paid' AND updated_at=?)=?")
-                .bind(claimPath,marker,actor.id,now,now,groupId,now,groupRows.length));
+              statements.push(env.DB.prepare(`INSERT OR IGNORE INTO admin_documents(path,value_json,updated_by,created_at,updated_at) SELECT ?,?,?,?,? WHERE (SELECT COUNT(*) FROM orders WHERE ${groupFilter} AND payment_method='UPI' AND payment_status='paid' AND updated_at=?)=?`)
+                .bind(claimPath,marker,actor.id,now,now,reviewGroupKey,now,groupRows.length));
               statements.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Verified manual UPI order cashback','CASHBACK',?,?,? WHERE changes()=1")
-                .bind(claimId,selected.customer_id,cashbackPaise,groupId,actor.id,now));
+                .bind(claimId,selected.customer_id,cashbackPaise,reviewGroupKey,actor.id,now));
               statements.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?) ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at")
                 .bind(selected.customer_id,cashbackPaise,now,claimId));
               statements.push(env.DB.prepare("UPDATE admin_documents SET value_json=json_set(json_set(value_json,'$.walletBalance',COALESCE(CAST(json_extract(value_json,'$.walletBalance') AS REAL),0)+?),'$.totalCashbackEarned',COALESCE(CAST(json_extract(value_json,'$.totalCashbackEarned') AS REAL),0)+?),updated_by=?,updated_at=? WHERE path=? AND EXISTS (SELECT 1 FROM wallet_transactions WHERE id=?)")
@@ -8168,12 +8387,12 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
               cashbackEligiblePaise=cashbackPaise;
             }
           }
-          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:groupId,orderCount:groupRows.length,inventoryRestored:!approve,cashbackEligiblePaise}));
+          statements.push(audit(approve?"UPI_PAYMENT_VERIFIED":"UPI_PAYMENT_REJECTED","order",oid,{batchGroupId:reviewGroupKey,orderCount:groupRows.length,inventoryRestored:!approve,cashbackEligiblePaise}));
           const out=await env.DB.batch(statements);
           if(out[0]?.meta?.changes!==groupRows.length) return response({success:false,message:"UPI order group changed during review; refresh and retry"},409);
           const cashbackCreditedPaise=cashbackClaimStatementIndex>=0 && out[cashbackClaimStatementIndex]?.meta?.changes===1 ? cashbackEligiblePaise : 0;
           const dispatchResult = approve ? await dispatchUnassignedOrders(env) : { assignedCount: 0 };
-          return response({success:true,orderCount:groupRows.length,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
+          return response({success:true,orderCount:groupRows.length,batchGroupId:reviewGroupKey,inventoryRestored:!approve,paymentStatus:approve?"paid":"rejected",cashbackCreditedPaise,autoAssignedCount:dispatchResult.assignedCount});
         }
         if (b.action === "feedback-resolve") {
           const fid=id(b.feedbackId),reply=note(b.reply);
