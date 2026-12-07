@@ -8,12 +8,16 @@ on:
     paths:
       - 'cloudflare-backend/src/**'
       - 'cloudflare-backend/tests/**'
+      - 'cloudflare-backend/migrations/**'
+      - 'cloudflare-backend/schema.sql'
       - '.github/workflows/worker-syntax-check.yml'
   pull_request:
     branches: [main]
     paths:
       - 'cloudflare-backend/src/**'
       - 'cloudflare-backend/tests/**'
+      - 'cloudflare-backend/migrations/**'
+      - 'cloudflare-backend/schema.sql'
       - '.github/workflows/worker-syntax-check.yml'
 
 permissions:
@@ -60,6 +64,16 @@ jobs:
           node --check cloudflare-backend/src/trip-earnings.mjs
       - name: Encrypted Store pickup code and arrival geofence tests
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
+      - name: FIFO Rider COD settlement and Store payable allocation regression tests
+        run: node --test cloudflare-backend/tests/rider-cod-settlement-allocation.test.mjs
+      - name: Rider COD allocation transaction integration tests
+        run: python3 cloudflare-backend/tests/test_rider_cod_settlement_allocation.py -v
+      - name: Legacy UPI payment-review group isolation regression tests
+        run: node --test cloudflare-backend/tests/upi-payment-review-legacy-group.test.mjs
+      - name: Refund eligibility and post-pickup inventory protection tests
+        run: node --test cloudflare-backend/tests/refund-stock-payment-guard.test.mjs
+      - name: Verify COD order allocation migration exists
+        run: grep -q "CREATE TABLE IF NOT EXISTS rider_cod_settlement_allocations" cloudflare-backend/migrations/0013_rider_cod_settlement_order_allocations.sql
       - name: Customer refund idempotency and wallet-credit regression tests
         run: node --test cloudflare-backend/tests/customer-refund-idempotency.test.mjs
       - name: Global Store/Rider payout reference and terminal-state regression tests
