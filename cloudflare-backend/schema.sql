@@ -165,6 +165,8 @@ CREATE TABLE IF NOT EXISTS wallet_transactions (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_normalized ON users(lower(trim(email)));
+
 CREATE INDEX IF NOT EXISTS idx_admin_audit_logs_created ON admin_audit_logs(created_at);
 
 CREATE INDEX IF NOT EXISTS idx_admin_documents_updated ON admin_documents(updated_at);
