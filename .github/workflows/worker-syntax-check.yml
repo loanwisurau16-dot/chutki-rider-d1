@@ -41,7 +41,7 @@ jobs:
             exit 1
           fi
           echo "Rider Worker mirror matches the canonical Customer Worker source."
-          for module in rider-dispatch.mjs pickup-code-crypto.mjs checkout-math.mjs paytm-checksum.mjs; do
+          for module in rider-dispatch.mjs pickup-code-crypto.mjs checkout-math.mjs paytm-checksum.mjs trip-earnings.mjs; do
             git show FETCH_HEAD:cloudflare-worker/src/$module > "/tmp/canonical-$module"
             if ! cmp -s "cloudflare-backend/src/$module" "/tmp/canonical-$module"; then
               echo "Rider Worker module mirror is out of sync: $module"
@@ -55,12 +55,15 @@ jobs:
           node --check --input-type=module < cloudflare-backend/src/index.js
           node --check cloudflare-backend/src/rider-dispatch.mjs
           node --check cloudflare-backend/src/pickup-code-crypto.mjs
+          node --check cloudflare-backend/src/trip-earnings.mjs
       - name: Encrypted Store pickup code and arrival geofence tests
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
       - name: Grouped Rider dispatch, pass and suspension regression tests
         run: node --test cloudflare-backend/tests/auto-rider-dispatch.test.mjs cloudflare-backend/tests/checkout-group-rider-assignment.test.mjs
       - name: Admin manual Rider assignment group integrity regression tests
         run: node --test cloudflare-backend/tests/admin-manual-rider-assignment.test.mjs
+      - name: One-minimum multi-store Rider earning regression tests
+        run: node --test cloudflare-backend/tests/trip-earnings.test.mjs
       - name: Full-ledger Admin financial summary regression tests
         run: node --test cloudflare-backend/tests/admin-financial-summary.test.mjs
       - name: Rider email verification regression tests
