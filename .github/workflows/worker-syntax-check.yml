@@ -82,6 +82,8 @@ jobs:
         run: node --test cloudflare-backend/tests/customer-refund-idempotency.test.mjs
       - name: Store earnings ledger classification regression tests
         run: node --test cloudflare-backend/tests/store-earnings-ledger-classification.test.mjs
+      - name: Admin-configured Store payout limit regression tests
+        run: node --test cloudflare-backend/tests/store-payout-limits.test.mjs
       - name: Global Store/Rider payout reference and terminal-state regression tests
         run: node --test cloudflare-backend/tests/global-payout-reference-guard.test.mjs
       - name: Verify global payout reference migration exists
