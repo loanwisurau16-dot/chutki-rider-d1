@@ -137,6 +137,28 @@ jobs:
           console.log('Assigned-order ringtone foreground/background routing: PASS');
           NODE
 
+      - name: Verify Rider assignment countdown uses the dispatch timestamp
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const models = fs.readFileSync('app/src/main/java/com/example/data/Models.kt', 'utf8');
+          const repository = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          const viewModel = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          const worker = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const tests = fs.readFileSync('app/src/test/java/com/example/ExampleUnitTest.kt', 'utf8');
+
+          assert.ok(models.includes('fun resolveAssignmentStartedAtMs('), 'Assignment timestamp resolver is missing');
+          assert.ok(repository.includes('assignedAt = resolveAssignmentStartedAtMs('), 'Rider order parser must populate the assignment timestamp');
+          assert.ok(repository.includes('dispatchUpdatedAtMs = obj.longOrNull("updatedAt")'), 'Rider parser must use the D1 dispatch update time');
+          assert.ok(repository.includes('updatedAt = obj.longOrNull("updatedAt")'), 'Rider parser must preserve updatedAt');
+          assert.ok(viewModel.includes('assignedAt = first.assignedAt ?: first.updatedAt ?: first.createdAt'), 'Trip builder must prefer assignment/dispatch time over creation time');
+          assert.ok(worker.includes('SET rider_id=?,rider_accepted_at=NULL,updated_at=?'), 'D1 dispatch must stamp the assignment update');
+          assert.ok(worker.includes('updatedAt:Date.parse(o.updated_at||"")||0'), 'Rider sync must return the dispatch update timestamp');
+          assert.ok(tests.includes('acceptanceCountdownStartsAtAssignmentNotOrderCreation'), 'Countdown regression test is missing');
+          console.log('Rider acceptance timer starts from actual dispatch assignment time: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
