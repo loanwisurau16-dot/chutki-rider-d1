@@ -120,39 +120,153 @@ object RiderEarningsCalculator {
         trip: TripGroup,
         stores: Map<String, StoreInfo>,
         settings: AdminSettings,
-        deliveredOnly: Boolean = false
+        deliveredOnly: Boolean = false,
+        riderLat: Double? = null,
+        riderLng: Double? = null
     ): TripEarningSummary {
         val targetOrders = if (deliveredOnly) {
             trip.orders.filter { it.status == "DELIVERED" }
         } else {
             trip.orders
         }
+        val minimumPay = settings.riderMinTripEarning
+            .takeIf { it.isFinite() && it > 0.0 }
+            ?: settings.riderBaseFee.takeIf { it.isFinite() && it > 0.0 }
+            ?: 20.0
+        val perKmRate = settings.riderPerKmRate.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val includedKm = settings.riderBaseDistanceKm.takeIf { it.isFinite() && it >= 0.0 } ?: 2.0
+
         if (targetOrders.isEmpty()) {
             return TripEarningSummary(
                 totalEarning = 0.0,
                 totalDistanceKm = null,
-                effectivePerKmRate = settings.riderPerKmRate,
+                effectivePerKmRate = perKmRate,
                 isDistanceBased = false,
                 isLocked = false
             )
         }
 
-        val breakdowns = targetOrders.map { order ->
-            calculateOrderEarning(order, stores[order.restaurantId], settings)
+        // Completed trips keep the exact per-order paise allocations saved by Worker.
+        // Admin changes to today's rates must never rewrite historical Rider earnings.
+        val hasLockedAllocations = targetOrders.all {
+            it.riderEarning != null && it.riderEarning.isFinite() && it.riderEarning > 0.0
         }
-        val totalEarning = round2(breakdowns.sumOf { it.totalEarning })
-        val distances = breakdowns.mapNotNull { it.distanceKm }
-        val totalDistance = if (distances.isNotEmpty()) round2(distances.sum()) else null
-        val isDistanceBased = breakdowns.any { it.isDistanceBased }
-        val isLocked = breakdowns.all { it.isLocked }
-        val effectiveRate = breakdowns.firstOrNull { it.perKmRate > 0.0 }?.perKmRate ?: settings.riderPerKmRate
+        if (deliveredOnly && hasLockedAllocations) {
+            val total = round2(targetOrders.sumOf { it.riderEarning ?: 0.0 })
+            val distanceValues = targetOrders.mapNotNull { order ->
+                order.distanceKm?.takeIf { it.isFinite() && it >= 0.0 }
+            }
+            return TripEarningSummary(
+                totalEarning = total,
+                totalDistanceKm = if (distanceValues.size == targetOrders.size) round2(distanceValues.sum()) else null,
+                effectivePerKmRate = perKmRate,
+                isDistanceBased = distanceValues.isNotEmpty() && perKmRate > 0.0,
+                isLocked = true
+            )
+        }
+
+        val validRiderLat = riderLat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+        val validRiderLng = riderLng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+        val allPickupTimesKnown = targetOrders.all { (it.pickupVerifiedAt ?: 0L) > 0L }
+
+        val orderedOrders = if (allPickupTimesKnown) {
+            targetOrders.sortedWith(
+                compareBy<OrderRecord> { it.pickupVerifiedAt ?: Long.MAX_VALUE }
+                    .thenBy { it.createdAt ?: Long.MAX_VALUE }
+                    .thenBy { it.orderId }
+            )
+        } else {
+            // Keep Stores already visited in their confirmed timestamp order. Estimate
+            // only the remaining pickup stops from the Rider's fresh GPS location.
+            val alreadyPicked = targetOrders
+                .filter { (it.pickupVerifiedAt ?: 0L) > 0L }
+                .sortedWith(
+                    compareBy<OrderRecord> { it.pickupVerifiedAt ?: Long.MAX_VALUE }
+                        .thenBy { it.createdAt ?: Long.MAX_VALUE }
+                        .thenBy { it.orderId }
+                )
+            val remaining = targetOrders.filter { (it.pickupVerifiedAt ?: 0L) <= 0L }.toMutableList()
+            val lastPickedStore = alreadyPicked.lastOrNull()?.let { stores[it.restaurantId] }
+            var currentLat = validRiderLat
+                ?: lastPickedStore?.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            var currentLng = validRiderLng
+                ?: lastPickedStore?.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            val estimatedStops = mutableListOf<OrderRecord>()
+            if (currentLat != null && currentLng != null) {
+                while (remaining.isNotEmpty()) {
+                    val next = remaining.minWithOrNull(
+                        compareBy<OrderRecord> { order ->
+                            val store = stores[order.restaurantId]
+                            SecurityUtils.calculateDistanceKm(currentLat, currentLng, store?.lat, store?.lng)
+                                ?: Double.MAX_VALUE
+                        }.thenBy { it.createdAt ?: Long.MAX_VALUE }.thenBy { it.orderId }
+                    ) ?: break
+                    estimatedStops.add(next)
+                    remaining.remove(next)
+                    val store = stores[next.restaurantId]
+                    val lat = store?.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+                    val lng = store?.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+                    if (lat != null && lng != null) {
+                        currentLat = lat
+                        currentLng = lng
+                    }
+                }
+            }
+            estimatedStops.addAll(remaining.sortedWith(
+                compareBy<OrderRecord> { it.createdAt ?: Long.MAX_VALUE }.thenBy { it.orderId }
+            ))
+            alreadyPicked + estimatedStops
+        }
+
+        val destinationLat = trip.customerLat
+            ?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            ?: orderedOrders.firstOrNull()?.customerLat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+        val destinationLng = trip.customerLng
+            ?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            ?: orderedOrders.firstOrNull()?.customerLng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+
+        val legDistances = orderedOrders.mapIndexed { index, order ->
+            val store = stores[order.restaurantId]
+            val fromLat = store?.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            val fromLng = store?.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            val nextStore = orderedOrders.getOrNull(index + 1)?.let { stores[it.restaurantId] }
+            val toLat = if (nextStore != null) {
+                nextStore.lat?.takeIf { it.isFinite() && it in -90.0..90.0 }
+            } else destinationLat
+            val toLng = if (nextStore != null) {
+                nextStore.lng?.takeIf { it.isFinite() && it in -180.0..180.0 }
+            } else destinationLng
+            SecurityUtils.calculateDistanceKm(fromLat, fromLng, toLat, toLng)
+        }
+
+        val allLegsValid = legDistances.isNotEmpty() && legDistances.all {
+            it != null && it.isFinite() && it >= 0.0
+        }
+        val legacySavedDistances = targetOrders.map { order ->
+            order.distanceKm?.takeIf { it.isFinite() && it >= 0.0 }
+        }
+        val allLegacyDistancesPresent = legacySavedDistances.isNotEmpty() &&
+            legacySavedDistances.all { it != null }
+        val multiplier = settings.distanceRoadMultiplier
+            .takeIf { it.isFinite() && it in 0.1..5.0 } ?: 1.0
+        val totalDistance = when {
+            allLegsValid -> round2(legDistances.sumOf { it ?: 0.0 } * multiplier)
+            // Older delivered records have per-order distance but no saved earning.
+            // Treat those values as a legacy route estimate and still apply one trip minimum.
+            allLegacyDistancesPresent -> round2(legacySavedDistances.sumOf { it ?: 0.0 })
+            else -> null
+        }
+        val extraKm = if (totalDistance != null && settings.distanceEarningsEnabled && perKmRate > 0.0) {
+            ceil((totalDistance - includedKm).coerceAtLeast(0.0))
+        } else 0.0
+        val totalEarning = round2(minimumPay + extraKm * perKmRate)
 
         return TripEarningSummary(
             totalEarning = totalEarning,
             totalDistanceKm = totalDistance,
-            effectivePerKmRate = effectiveRate,
-            isDistanceBased = isDistanceBased,
-            isLocked = isLocked
+            effectivePerKmRate = perKmRate,
+            isDistanceBased = totalDistance != null && settings.distanceEarningsEnabled && perKmRate > 0.0,
+            isLocked = false
         )
     }
 
@@ -174,10 +288,10 @@ object RiderEarningsCalculator {
             ?: settings.riderBaseFee.takeIf { it.isFinite() && it > 0.0 }
             ?: 20.0
         if (!settings.distanceEarningsEnabled || settings.riderPerKmRate <= 0.0) {
-            return "${formatRupees(minimumPay)} flat/order"
+            return "${formatRupees(minimumPay)} flat/trip"
         }
         val includedKm = settings.riderBaseDistanceKm.takeIf { it.isFinite() && it >= 0.0 } ?: 2.0
-        return "${formatRupees(minimumPay)} min • ${formatKm(includedKm)} included + ${formatRupees(settings.riderPerKmRate)}/started km"
+        return "${formatRupees(minimumPay)} min/trip • ${formatKm(includedKm)} included + ${formatRupees(settings.riderPerKmRate)}/started km"
     }
 
     fun formatTripBreakdown(summary: TripEarningSummary, settings: AdminSettings): String {
@@ -185,7 +299,7 @@ object RiderEarningsCalculator {
         return if (dist != null) {
             "${formatKm(dist)} • ${formatRupees(summary.totalEarning)} total"
         } else {
-            "Base fee (no GPS pin)"
+            "Minimum trip fee (GPS unavailable)"
         }
     }
 }

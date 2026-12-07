@@ -132,33 +132,92 @@ class RiderEarningsCalculatorTest {
     }
 
     @Test
-    fun `multi-store trip sums earnings and distance cleanly`() {
-        val o1 = OrderRecord(orderId = "o1", distanceKm = 2.0, status = "DELIVERED")
-        val o2 = OrderRecord(orderId = "o2", distanceKm = 3.5, status = "DELIVERED")
+    fun `multi-store checkout charges one minimum and follows pickup route`() {
+        val firstStore = StoreInfo(id = "store_1", name = "Store 1", lat = 26.0, lng = 90.01)
+        val secondStore = StoreInfo(id = "store_2", name = "Store 2", lat = 26.0, lng = 90.03)
+        val first = OrderRecord(
+            orderId = "o1", batchGroupId = "trip_1", restaurantId = "store_1",
+            customerLat = 26.0, customerLng = 90.0,
+            status = "PICKED_UP", pickupVerifiedAt = 1_000L
+        )
+        val second = OrderRecord(
+            orderId = "o2", batchGroupId = "trip_1", restaurantId = "store_2",
+            customerLat = 26.0, customerLng = 90.0,
+            status = "PICKED_UP", pickupVerifiedAt = 2_000L
+        )
         val trip = TripGroup(
             tripId = "trip_1",
             customerUid = "c1",
             phone = "9876543210",
             address = "Station Road",
-            customerLat = null,
-            customerLng = null,
+            customerLat = 26.0,
+            customerLng = 90.0,
             locationLink = "",
             paymentMode = "COD",
             paymentStatus = "COD",
             emergencyAlert = false,
             emergencyDetails = "",
             assignedAt = 1000L,
-            orders = listOf(o1, o2)
+            orders = listOf(second, first)
+        )
+        val settings = AdminSettings(
+            riderMinTripEarning = 20.0,
+            riderBaseDistanceKm = 2.0,
+            riderPerKmRate = 6.0
         )
         val summary = RiderEarningsCalculator.calculateTripEarning(
             trip = trip,
-            stores = emptyMap(),
-            settings = AdminSettings(riderPerKmRate = 10.0)
+            stores = mapOf("store_1" to firstStore, "store_2" to secondStore),
+            settings = settings
         )
-        assertEquals(5.5, summary.totalDistanceKm!!, 0.001)
-        assertEquals(60.0, summary.totalEarning, 0.001)
-        assertEquals("5.5 km • ₹60 total", RiderEarningsCalculator.formatTripBreakdown(summary, AdminSettings(riderPerKmRate = 10.0)))
+        assertTrue(summary.totalDistanceKm!! in 4.9..5.1)
+        assertEquals(38.0, summary.totalEarning, 0.001)
+        assertEquals("5.0 km • ₹38 total", RiderEarningsCalculator.formatTripBreakdown(summary, settings))
     }
+
+    @Test
+    fun `legacy delivered checkout uses saved per-order distances with one trip minimum`() {
+        val first = OrderRecord(orderId = "legacy_1", status = "DELIVERED", distanceKm = 1.0)
+        val second = OrderRecord(orderId = "legacy_2", status = "DELIVERED", distanceKm = 1.0)
+        val trip = TripGroup(
+            tripId = "legacy_trip", customerUid = "c1", phone = "", address = "",
+            customerLat = null, customerLng = null, locationLink = "",
+            paymentMode = "COD", paymentStatus = "COD", emergencyAlert = false,
+            emergencyDetails = "", assignedAt = 1L, orders = listOf(first, second)
+        )
+        val summary = RiderEarningsCalculator.calculateTripEarning(
+            trip, emptyMap(),
+            AdminSettings(riderMinTripEarning = 20.0, riderBaseDistanceKm = 2.0, riderPerKmRate = 6.0),
+            deliveredOnly = true
+        )
+        assertEquals(2.0, summary.totalDistanceKm!!, 0.001)
+        assertEquals(20.0, summary.totalEarning, 0.001)
+        assertFalse(summary.isLocked)
+    }
+
+    @Test
+    fun `completed checkout keeps Worker allocated total after Admin rate changes`() {
+        val o1 = OrderRecord(
+            orderId = "o1", status = "DELIVERED", riderEarning = 10.0, distanceKm = 2.0
+        )
+        val o2 = OrderRecord(
+            orderId = "o2", status = "DELIVERED", riderEarning = 28.0, distanceKm = 3.0
+        )
+        val trip = TripGroup(
+            tripId = "trip_locked", customerUid = "c1", phone = "", address = "",
+            customerLat = null, customerLng = null, locationLink = "",
+            paymentMode = "COD", paymentStatus = "COD", emergencyAlert = false,
+            emergencyDetails = "", assignedAt = 1L, orders = listOf(o1, o2)
+        )
+        val summary = RiderEarningsCalculator.calculateTripEarning(
+            trip, emptyMap(), AdminSettings(riderMinTripEarning = 50.0, riderPerKmRate = 99.0),
+            deliveredOnly = true
+        )
+        assertEquals(38.0, summary.totalEarning, 0.001)
+        assertEquals(5.0, summary.totalDistanceKm!!, 0.001)
+        assertTrue(summary.isLocked)
+    }
+
     @Test
     fun `verified COD settlements reduce cash in hand and pending ones stay pending`() {
         val settlements = listOf(

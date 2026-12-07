@@ -1834,14 +1834,15 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        val orderEarnings = trip.orders.associate { order ->
-            order.orderId to RiderEarningsCalculator.calculateOrderEarning(
-                order = order,
-                store = state.stores[order.restaurantId],
-                settings = state.adminSettings
-            )
-        }
-        val tripEarnedTotal = orderEarnings.values.sumOf { it.totalEarning }
+        // Show the same single-checkout earning formula used by the Worker.
+        // The Worker remains authoritative and recalculates from D1 coordinates.
+        val tripEarnedTotal = RiderEarningsCalculator.calculateTripEarning(
+            trip = trip,
+            stores = state.stores,
+            settings = state.adminSettings,
+            riderLat = state.riderLat ?: state.rider.lat,
+            riderLng = state.riderLng ?: state.rider.lng
+        ).totalEarning
 
         viewModelScope.launch {
             _uiState.update { it.copy(isModalBusy = true) }
@@ -1850,16 +1851,21 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     orderIds = trip.orders.map { it.orderId },
                     uid = uid,
                     deliveryPin = cleanPin,
-                    deliveryProofPhoto = deliveryProofPhoto,
-                    orderEarnings = orderEarnings
+                    deliveryProofPhoto = deliveryProofPhoto
                 )
             }
-                .onSuccess {
+                .onSuccess { result ->
                     guard.fails = 0
                     guard.lockedUntilMs = 0L
                     closeModal()
+                    val serverEarningPaise = result.optLong("tripEarningPaise", -1L)
+                    val displayedTripEarning = if (serverEarningPaise >= 0L) {
+                        serverEarningPaise / 100.0
+                    } else {
+                        tripEarnedTotal
+                    }
                     showToast(
-                        "PIN Verified! Trip Completed (+${RiderEarningsCalculator.formatRupees(tripEarnedTotal)})!",
+                        "PIN Verified! Trip Completed (+${RiderEarningsCalculator.formatRupees(displayedTripEarning)})!",
                         ToastType.SUCCESS
                     )
                 }.onFailure { err ->
