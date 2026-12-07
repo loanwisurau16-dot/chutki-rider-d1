@@ -62,6 +62,8 @@ jobs:
         run: node --test cloudflare-backend/tests/auto-rider-dispatch.test.mjs cloudflare-backend/tests/checkout-group-rider-assignment.test.mjs
       - name: Admin manual Rider assignment group integrity regression tests
         run: node --test cloudflare-backend/tests/admin-manual-rider-assignment.test.mjs
+      - name: Checkout group metadata contract tests for Rider, Store and Admin
+        run: node --test cloudflare-backend/tests/checkout-group-panel-sync.test.mjs
       - name: One-minimum multi-store Rider earning regression tests
         run: node --test cloudflare-backend/tests/trip-earnings.test.mjs
       - name: Full-ledger Admin financial summary regression tests
