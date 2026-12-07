@@ -6,8 +6,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Color as AndroidColor
-import android.media.AudioManager
-import android.media.ToneGenerator
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -353,18 +353,24 @@ fun FleetRootScreen(
         }
     }
 
-    LaunchedEffect(uiState.chimeCounter) {
+    LaunchedEffect(uiState.chimeCounter, uiState.soundEnabled) {
         if (uiState.chimeCounter > 0 && uiState.soundEnabled) {
-            withContext(Dispatchers.IO) {
-                var tg: ToneGenerator? = null
-                try {
-                    tg = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85)
-                    tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 320)
-                    delay(380L)
-                } catch (_: Throwable) {
-                } finally {
-                    runCatching { tg?.release() }
-                }
+            val ringtone = runCatching {
+                RingtoneManager.getRingtone(
+                    context.applicationContext,
+                    Uri.parse("android.resource://${context.packageName}/${R.raw.order_assigned}")
+                )
+            }.getOrNull()
+            try {
+                ringtone?.audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                ringtone?.play()
+                delay(4_500L)
+            } catch (_: Throwable) {
+            } finally {
+                runCatching { ringtone?.stop() }
             }
         }
     }

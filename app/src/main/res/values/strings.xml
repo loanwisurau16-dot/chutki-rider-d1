@@ -41,6 +41,8 @@
     <string name="cd_sound_toggle">Toggle trip alert sound</string>
     <string name="cd_qr_code">Admin UPI QR Code</string>
     <string name="cd_close_modal">Close dialog</string>
+    <string name="notif_channel_assigned_name">New Order Assigned</string>
+    <string name="notif_channel_assigned_desc">Distinctive ringtone for newly assigned Rider orders.</string>
     <string name="notif_channel_trips_name">Trip Dispatches &amp; Urgent Alerts</string>
     <string name="notif_channel_trips_desc">Heads-up sound and vibration alerts for new assigned trips and urgent Admin notices.</string>
     <string name="notif_channel_admin_name">Admin Approvals &amp; Payouts</string>

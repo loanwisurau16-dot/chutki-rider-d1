@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -31,6 +32,7 @@ object FleetAppForegroundTracker {
 
 object FleetNotificationHelper {
     const val CHANNEL_TRIP_DISPATCH = "fleet_trip_dispatch"
+    const val CHANNEL_NEW_TRIP_ASSIGNED = "fleet_new_trip_assigned_v1"
     const val CHANNEL_ADMIN_UPDATES = "fleet_admin_updates"
     const val CHANNEL_DUTY_SERVICE = "fleet_duty_service"
     const val CHANNEL_LOCATION_TRACKING = "fleet_location_tracking"
@@ -51,6 +53,9 @@ object FleetNotificationHelper {
 
     private val tripNotifCounter = AtomicInteger(2000)
 
+    private fun assignedOrderSoundUri(context: Context): Uri =
+        Uri.parse("android.resource://${context.packageName}/${R.raw.order_assigned}")
+
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -67,6 +72,7 @@ object FleetNotificationHelper {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val assignedOrderSound = assignedOrderSoundUri(context)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -83,6 +89,19 @@ object FleetNotificationHelper {
             enableLights(true)
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             setSound(alarmSound, audioAttrs)
+        }
+
+        val assignedTripChannel = NotificationChannel(
+            CHANNEL_NEW_TRIP_ASSIGNED,
+            context.getString(R.string.notif_channel_assigned_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.notif_channel_assigned_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 350L, 180L, 350L)
+            enableLights(true)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setSound(assignedOrderSound, audioAttrs)
         }
 
         val adminChannel = NotificationChannel(
@@ -117,7 +136,7 @@ object FleetNotificationHelper {
             enableVibration(false)
         }
 
-        nm.createNotificationChannels(listOf(tripChannel, adminChannel, dutyChannel, locationChannel))
+        nm.createNotificationChannels(listOf(assignedTripChannel, tripChannel, adminChannel, dutyChannel, locationChannel))
     }
 
     private fun openAppPendingIntent(
@@ -227,7 +246,8 @@ object FleetNotificationHelper {
         }
         val body = "${address.ifBlank { "Gossaigaon" }} • $paymentLabel — Tap to accept before timer expires."
 
-        val notif = NotificationCompat.Builder(context, CHANNEL_TRIP_DISPATCH)
+        val assignedOrderSound = assignedOrderSoundUri(context)
+        val notif = NotificationCompat.Builder(context, CHANNEL_NEW_TRIP_ASSIGNED)
             .setSmallIcon(R.drawable.ic_stat_fleet)
             .setContentTitle(title)
             .setContentText(body)
@@ -236,7 +256,8 @@ object FleetNotificationHelper {
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(assignedOrderSound)
+            .setVibrate(longArrayOf(0L, 350L, 180L, 350L))
             .setContentIntent(openAppPendingIntent(context, TAB_ACTIVE, 9100))
             .build()
 
@@ -279,14 +300,16 @@ object FleetNotificationHelper {
         if (!hasNotificationPermission(context)) return false
         ensureChannels(context)
         val body = "Background dispatch alerts are working! You will receive new trips & Admin notices even when the app is minimized."
-        val notif = NotificationCompat.Builder(context, CHANNEL_TRIP_DISPATCH)
+        val assignedOrderSound = assignedOrderSoundUri(context)
+        val notif = NotificationCompat.Builder(context, CHANNEL_NEW_TRIP_ASSIGNED)
             .setSmallIcon(R.drawable.ic_stat_fleet)
             .setContentTitle("Chutki Rider — Alerts Active")
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setSound(assignedOrderSound)
+            .setVibrate(longArrayOf(0L, 350L, 180L, 350L))
             .setContentIntent(openAppPendingIntent(context, TAB_ACTIVE, NOTIF_ID_TEST))
             .build()
 

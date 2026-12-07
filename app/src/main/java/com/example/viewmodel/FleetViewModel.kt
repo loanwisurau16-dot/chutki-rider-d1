@@ -380,7 +380,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 val shouldClosePickupModal = activePickupModal != null &&
                     orders[activePickupModal.orderId]?.let { !SecurityUtils.isOrderReadyForPickup(it) } == true
 
-                val triggerChime = shouldChime || newlyReadyOrder != null
+                val triggerChime = shouldChime
                 _uiState.update { state ->
                     state.copy(
                         assignedOrders = orders,
