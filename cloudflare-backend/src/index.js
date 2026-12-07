@@ -5936,7 +5936,7 @@ if (
           if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Pending settlement changed; refresh and retry"},409);
         } catch(error) {
           const message=String(error?.message||error).toLowerCase();
-          if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+          if(message.includes("payments.") || message.includes("rider_cod_settlement_allocations.")) {
             return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
           }
           throw error;
@@ -6744,7 +6744,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             COALESCE((SELECT SUM(de.amount_paise) FROM delivery_earnings de WHERE de.rider_id=u.id),0) AS total_earned_paise,
             COALESCE((SELECT SUM(o.total_paise) FROM orders o
               WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
-                AND UPPER(COALESCE(o.payment_method,'')) NOT IN ('UPI','WALLET')),0) AS cod_collected_paise,
+                AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))),0) AS cod_collected_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
               WHERE c.rider_id=u.id AND LOWER(c.status) IN ('verified','approved')),0) AS cod_settled_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
@@ -7770,7 +7770,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                 ?=0 OR (
                   EXISTS(
                     SELECT 1 FROM orders
-                    WHERE id=? AND customer_id=? AND total_paise>=?
+                    WHERE id=? AND customer_id=? AND total_paise=?
                       AND (
                         (LOWER(status)='delivered' AND (
                           LOWER(payment_status) IN ('paid','verified','completed')
@@ -7797,12 +7797,44 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           `).bind(JSON.stringify(refund),actor.id,now,path,approve?1:0,orderId,customerId,amount,path,orderId,refundId,orderId);
           const stmts=[update];
           if(approve) {
-            stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(crypto.randomUUID(),customerId,amount,refundId,actor.id,now));
+            const walletTransactionId=crypto.randomUUID();
+            stmts.push(env.DB.prepare("INSERT INTO wallet_transactions(id,customer_id,type,amount_paise,note,reference_type,reference_id,created_by,created_at) SELECT ?,?,'CREDIT',?,'Customer refund approved','CUSTOMER_REFUND',?,?,? WHERE changes()=1").bind(walletTransactionId,customerId,amount,refundId,actor.id,now));
             stmts.push(env.DB.prepare("INSERT INTO wallet_accounts(customer_id,balance_paise,updated_at) SELECT ?,?,? WHERE changes()=1 ON CONFLICT(customer_id) DO UPDATE SET balance_paise=wallet_accounts.balance_paise+excluded.balance_paise,updated_at=excluded.updated_at").bind(customerId,amount,now));
+            // A full refund must leave the original payment ledger and Store payable
+            // calculation. The guard rolls the wallet credit back if the order changed.
+            stmts.push(env.DB.prepare(`
+              UPDATE orders
+              SET payment_status='refunded',updated_at=?
+              WHERE id=? AND customer_id=? AND total_paise=?
+                AND (
+                  (LOWER(status)='delivered' AND (
+                    LOWER(payment_status) IN ('paid','verified','completed')
+                    OR LOWER(payment_status)='cod'
+                    OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                  ))
+                  OR (LOWER(status)='cancelled' AND LOWER(payment_status) IN ('paid','verified','completed'))
+                )
+                AND EXISTS(
+                  SELECT 1 FROM wallet_transactions
+                  WHERE id=? AND customer_id=? AND reference_type='CUSTOMER_REFUND'
+                    AND reference_id=? AND amount_paise=?
+                )
+            `).bind(now,orderId,customerId,amount,walletTransactionId,customerId,refundId,amount));
+            stmts.push(env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'CUSTOMER_REFUND_ORDER_GUARD',NULL,NULL,NULL WHERE changes()!=1"));
           }
           stmts.push(audit("CUSTOMER_REFUND_"+refund.status,"customer_refund",refundId,{customerId,orderId,amount_paise:amount,approve}));
-          const out=await env.DB.batch(stmts);
+          let out;
+          try {
+            out=await env.DB.batch(stmts);
+          } catch(error) {
+            const message=String(error?.message||error).toLowerCase();
+            if(message.includes("payments.order_id") || message.includes("payments.gateway") || message.includes("payments.amount_paise")) {
+              return response({success:false,message:"Refund could not be applied because the original order payment changed. Refresh and retry."},409);
+            }
+            throw error;
+          }
           if(out[0]?.meta?.changes!==1) return response({success:false,message:"Refund request changed; refresh and retry"},409);
+          if(approve && Number(out[3]?.meta?.changes||0)!==1) return response({success:false,message:"Refund was not applied to the original order ledger"},409);
           return response({success:true,status:refund.status,credited:approve,amountPaise:approve?amount:0});
         }
         if (b.action === "wallet-adjust") {
@@ -8127,7 +8159,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             if(message.includes("rider_cod_settlements.payment_reference")) {
               return response({success:false,message:"This COD settlement reference has already been recorded"},409);
             }
-            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+            if(message.includes("payments.") || message.includes("rider_cod_settlement_allocations.")) {
               return response({success:false,message:"COD handover is higher than the remaining delivered COD balance or could not be allocated. Refresh the Rider cash ledger and retry."},409);
             }
             throw error;
@@ -8157,7 +8189,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             if(Number(out?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Settlement changed; refresh and retry"},409);
           } catch(error) {
             const message=String(error?.message||error).toLowerCase();
-            if(message.includes("payments.id") || message.includes("rider_cod_settlement_allocations.")) {
+            if(message.includes("payments.") || message.includes("rider_cod_settlement_allocations.")) {
               return response({success:false,message:"COD cash could not be allocated to outstanding delivered orders; refresh and retry"},409);
             }
             throw error;
