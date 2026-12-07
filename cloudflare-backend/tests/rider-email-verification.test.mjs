@@ -130,14 +130,18 @@ test("Admin Rider assignment requires Admin approval and email verification", ()
   assert.ok(route.includes("Selected Rider must verify their email"));
 });
 
-test("Revoking Rider approval or suspending them clears active assignments", () => {
+test("Revoking Rider approval or suspending them protects accepted work and releases only unaccepted work", () => {
   const route = extract(
     'if (url.pathname === "/api/admin/riders/update"',
     "// ADMIN: RESET RIDER PASSWORD"
   );
   assert.ok(route.includes("approved === 0 || suspended === 1"));
+  assert.ok(route.includes("blockedWork"));
+  assert.ok(route.includes("rider_accepted_at IS NOT NULL"));
+  assert.ok(route.includes("RIDER_HAS_ACCEPTED_ACTIVE_ORDERS"));
   assert.ok(route.includes("UPDATE orders SET rider_id=NULL"));
-  assert.ok(route.includes("lower(status) NOT IN ('delivered','cancelled')"));
+  assert.ok(route.includes("rider_accepted_at IS NULL AND pickup_verified_at IS NULL"));
+  assert.ok(!route.includes("lower(status) NOT IN ('delivered','cancelled')"));
 });
 
 test("Admin Store application approval creates a verification-required account", () => {
@@ -176,7 +180,7 @@ test("Admin assignment atomically rechecks Rider approval and email verification
   assert.ok(route.includes("assignment.meta?.changes"));
 });
 
-test("Pass-order reassignment excludes unapproved and unverified Riders and rechecks atomically", () => {
+test("Pass-order reassignment preserves whole checkout groups and rechecks replacement Rider eligibility atomically", () => {
   const route = extract(
     'if(url.pathname==="/api/rider/pass-orders"',
     "// RIDER: START THE DELIVERY LEG"
@@ -186,8 +190,10 @@ test("Pass-order reassignment excludes unapproved and unverified Riders and rech
   assert.ok(route.includes("u.email_verified_at IS NOT NULL"));
   assert.ok(route.includes("u.email_verification_required"));
   assert.ok(route.includes("env.DB.batch(statements)"));
-  assert.ok(route.includes("RIDER_PASS_GUARD"));
-  assert.ok(route.includes("result.slice(0,rows.length)"));
+  assert.ok(route.includes("RIDER_PASS_GROUP_GUARD"));
+  assert.ok(route.includes("COALESCE(NULLIF(batch_group_id,''),id)=?"));
+  assert.ok(route.includes("rider_accepted_at!=null"));
+  assert.ok(route.includes("result[i*2]?.meta?.changes"));
 });
 
 test("Rider sync does not expose assigned orders to pending or unverified Riders", () => {
