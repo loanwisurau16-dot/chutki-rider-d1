@@ -121,6 +121,22 @@ jobs:
           console.log('Single Rider, checkout-level earning UI/Worker contract: PASS');
           NODE
 
+      - name: Verify assigned-order ringtone is wired for foreground and background alerts
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const helper = fs.readFileSync('app/src/main/java/com/example/notifications/FleetNotificationHelper.kt', 'utf8');
+          const main = fs.readFileSync('app/src/main/java/com/example/MainActivity.kt', 'utf8');
+          const viewModel = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          assert.ok(fs.existsSync('app/src/main/res/raw/order_assigned.mp3'), 'assigned-order ringtone asset is missing');
+          assert.ok(helper.includes('CHANNEL_NEW_TRIP_ASSIGNED') && helper.includes('setSound(assignedOrderSound, audioAttrs)'), 'background notification channel is not wired to the custom sound');
+          assert.ok(helper.includes('NotificationCompat.Builder(context, CHANNEL_NEW_TRIP_ASSIGNED)'), 'new order and test notifications must use the custom channel');
+          assert.ok(main.includes('RingtoneManager.getRingtone') && main.includes('R.raw.order_assigned'), 'foreground alert is not using the assigned-order ringtone');
+          assert.ok(viewModel.includes('val triggerChime = shouldChime'), 'ready-for-pickup events must not trigger the new-order ringtone');
+          console.log('Assigned-order ringtone foreground/background routing: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
