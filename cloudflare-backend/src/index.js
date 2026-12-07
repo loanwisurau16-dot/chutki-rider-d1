@@ -6164,6 +6164,60 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
     const rider = result[buckets.length]?.results?.[0] || {};
     const stores = result[buckets.length+1]?.results?.[0] || {};
     const riders = result[buckets.length+2]?.results?.[0] || {};
+
+    // Store payout balances must use the complete D1 ledger, not the Admin UI's
+    // latest-100-orders projection. Keep historical per-order commission rates
+    // and rounding identical to the platform financial summary above.
+    const storeLedger = new Map();
+    for (const bucket of buckets) {
+      let where = "LOWER(status)='delivered' AND LOWER(payment_status) IN ('paid','verified','completed')";
+      const params = [bucket.rate];
+      if (bucket.from) { where += " AND datetime(created_at)>=datetime(?)"; params.push(bucket.from); }
+      if (bucket.to) { where += " AND datetime(created_at)<datetime(?)"; params.push(bucket.to); }
+      const rows = await env.DB.prepare(`
+        SELECT store_id,COUNT(*) AS order_count,
+          COALESCE(SUM(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))),0) AS gross_sales_paise,
+          COALESCE(SUM(ROUND(MAX(0,COALESCE(subtotal_paise,0)-COALESCE(discount_paise,0))*?,0)),0) AS commission_paise
+        FROM orders WHERE ${where}
+        GROUP BY store_id
+      `).bind(...params).all();
+      for (const row of rows.results || []) {
+        const key = String(row.store_id || "");
+        if (!key) continue;
+        const current = storeLedger.get(key) || { storeId:key, orderCount:0, grossSalesPaise:0, commissionPaise:0 };
+        current.orderCount += Number(row.order_count || 0);
+        current.grossSalesPaise += Number(row.gross_sales_paise || 0);
+        current.commissionPaise += Number(row.commission_paise || 0);
+        storeLedger.set(key,current);
+      }
+    }
+    const storePayoutRows = await env.DB.prepare(`
+      SELECT store_id,
+        COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS paid_paise,
+        COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PROCESSING') THEN amount_paise ELSE 0 END),0) AS reserved_paise
+      FROM store_payouts GROUP BY store_id
+    `).all();
+    for (const row of storePayoutRows.results || []) {
+      const key = String(row.store_id || "");
+      if (!key) continue;
+      const current = storeLedger.get(key) || { storeId:key, orderCount:0, grossSalesPaise:0, commissionPaise:0 };
+      current.paidPayoutPaise = Number(row.paid_paise || 0);
+      current.reservedPayoutPaise = Number(row.reserved_paise || 0);
+      storeLedger.set(key,current);
+    }
+    const storeBreakdown = [...storeLedger.values()].map(store => {
+      const netStoreSharePaise = Math.max(0, Number(store.grossSalesPaise || 0) - Number(store.commissionPaise || 0));
+      const paidPayoutPaise = Number(store.paidPayoutPaise || 0);
+      const reservedPayoutPaise = Number(store.reservedPayoutPaise || 0);
+      return {
+        ...store,
+        netStoreSharePaise,
+        paidPayoutPaise,
+        reservedPayoutPaise,
+        unpaidBalancePaise: Math.max(0, netStoreSharePaise - paidPayoutPaise - reservedPayoutPaise)
+      };
+    }).sort((a,b) => String(a.storeId).localeCompare(String(b.storeId)));
+
     const riderDeliveryCostPaise = Number(rider.rider_earning_paise || 0);
     const riderTipLiabilityPaise = totals.riderTipsPaise;
     const platformContributionPaise = totals.commissionPaise + totals.deliveryFeePaise +
@@ -6173,6 +6227,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
       success:true,
       basis:"DELIVERED_ORDERS_WITH_SETTLED_PAYMENT",
       commissionRateSource:"admin/settings.commissionHistory",
+      storeBreakdown,
       totals:{
         ...totals,
         riderDeliveryCostPaise,
