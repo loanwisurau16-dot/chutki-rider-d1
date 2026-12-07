@@ -59,6 +59,8 @@ jobs:
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
       - name: Grouped Rider dispatch, pass and suspension regression tests
         run: node --test cloudflare-backend/tests/auto-rider-dispatch.test.mjs cloudflare-backend/tests/checkout-group-rider-assignment.test.mjs
+      - name: Admin manual Rider assignment group integrity regression tests
+        run: node --test cloudflare-backend/tests/admin-manual-rider-assignment.test.mjs
       - name: Full-ledger Admin financial summary regression tests
         run: node --test cloudflare-backend/tests/admin-financial-summary.test.mjs
       - name: Rider email verification regression tests
