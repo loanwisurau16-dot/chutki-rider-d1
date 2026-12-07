@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const worker = fs.readFileSync(path.resolve(here, "../src/index.js"), "utf8");
 const migration = fs.readFileSync(path.resolve(here, "../migrations/0012_global_payout_payment_references.sql"), "utf8");
+const schema = fs.readFileSync(path.resolve(here, "../schema.sql"), "utf8");
 
 function sliceBetween(startMarker, endMarker) {
   const start = worker.indexOf(startMarker);
@@ -24,6 +25,7 @@ test("Global payout reference migration is unique, normalized and backfills exis
   assert.ok(migration.includes("FROM store_payouts"));
   assert.ok(migration.includes("FROM rider_payout_requests"));
   assert.ok(migration.includes("INSERT OR IGNORE"));
+  assert.ok(schema.includes("CREATE TABLE IF NOT EXISTS payout_payment_references"));
 });
 
 test("Dedicated Rider payout review reserves payment reference in the same D1 batch", () => {
@@ -48,6 +50,7 @@ test("Admin-created Store payouts use the shared reference ledger and atomically
   assert.ok(route.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
   assert.ok(route.includes("env.DB.batch(statements)"));
   assert.ok(route.includes("A valid 12-digit UPI reference is required"));
+  assert.ok(route.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
 });
 
 test("Generic Rider payout update uses the global reference ledger before marking paid", () => {
@@ -59,6 +62,7 @@ test("Generic Rider payout update uses the global reference ledger before markin
   assert.ok(rider.includes("NOT EXISTS (SELECT 1 FROM payout_payment_references"));
   assert.ok(rider.includes("INSERT INTO payout_payment_references(reference_norm,payout_kind,payout_id,created_at)"));
   assert.ok(rider.includes("await env.DB.batch(statements)"));
+  assert.ok(rider.includes("paymentReference,paymentNote,actor.id,now,now,now,pid,paymentReference,pid"));
 });
 
 test("Generic Store payout update only transitions reviewable states and rejects changes after terminal state", () => {
