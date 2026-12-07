@@ -57,6 +57,8 @@ jobs:
           node --check cloudflare-backend/src/pickup-code-crypto.mjs
       - name: Encrypted Store pickup code and arrival geofence tests
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
+      - name: Grouped Rider dispatch, pass and suspension regression tests
+        run: node --test cloudflare-backend/tests/auto-rider-dispatch.test.mjs cloudflare-backend/tests/checkout-group-rider-assignment.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
       - name: Persistent Rider session refresh regression tests
