@@ -94,6 +94,14 @@ CREATE TABLE IF NOT EXISTS rider_payout_allocation_parts (
 
 CREATE TABLE IF NOT EXISTS rider_payout_requests (   id TEXT PRIMARY KEY,   rider_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,   amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),   upi_id_snapshot TEXT,   status TEXT NOT NULL DEFAULT 'pending'     CHECK (status IN ('pending','approved','paid','rejected','cancelled')),   rider_note TEXT,   admin_note TEXT,   reviewed_by TEXT REFERENCES users(id) ON DELETE SET NULL,   reviewed_at TEXT,   paid_at TEXT,   payment_reference TEXT,   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP );
 
+CREATE TABLE IF NOT EXISTS payout_payment_references (
+  reference_norm TEXT PRIMARY KEY,
+  payout_kind TEXT NOT NULL CHECK (payout_kind IN ('store','rider')),
+  payout_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  UNIQUE(payout_kind, payout_id)
+);
+
 CREATE TABLE IF NOT EXISTS rider_profiles (   rider_id TEXT PRIMARY KEY,   vehicle_type TEXT,   vehicle_number TEXT,   upi_id TEXT,   approved INTEGER NOT NULL DEFAULT 0     CHECK (approved IN (0, 1)),   online INTEGER NOT NULL DEFAULT 0     CHECK (online IN (0, 1)),   suspended INTEGER NOT NULL DEFAULT 0     CHECK (suspended IN (0, 1)),   admin_note TEXT,   rating_avg REAL NOT NULL DEFAULT 0,   rating_count INTEGER NOT NULL DEFAULT 0,   kyc_status TEXT NOT NULL DEFAULT 'pending',   kyc_document_key TEXT,   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, shift_started_at INTEGER NOT NULL DEFAULT 0, last_seen TEXT, gps_accuracy REAL, cod_review_flagged INTEGER NOT NULL DEFAULT 0, cod_assignment_restricted INTEGER NOT NULL DEFAULT 0, cod_limit_breaches INTEGER NOT NULL DEFAULT 0, last_cod_breach_at TEXT, cod_restriction_reason TEXT, cod_auto_cleared_at TEXT, cod_settlement_verified_at TEXT,   FOREIGN KEY (rider_id) REFERENCES users(id)     ON DELETE CASCADE );
 
 CREATE TABLE IF NOT EXISTS rider_ratings (   id TEXT PRIMARY KEY,   rider_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,   order_id TEXT NOT NULL UNIQUE REFERENCES orders(id) ON DELETE RESTRICT,   customer_id TEXT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,   rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),   comment TEXT,   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP );
