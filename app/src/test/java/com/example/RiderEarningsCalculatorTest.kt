@@ -176,6 +176,26 @@ class RiderEarningsCalculatorTest {
     }
 
     @Test
+    fun `legacy delivered checkout uses saved per-order distances with one trip minimum`() {
+        val first = OrderRecord(orderId = "legacy_1", status = "DELIVERED", distanceKm = 1.0)
+        val second = OrderRecord(orderId = "legacy_2", status = "DELIVERED", distanceKm = 1.0)
+        val trip = TripGroup(
+            tripId = "legacy_trip", customerUid = "c1", phone = "", address = "",
+            customerLat = null, customerLng = null, locationLink = "",
+            paymentMode = "COD", paymentStatus = "COD", emergencyAlert = false,
+            emergencyDetails = "", assignedAt = 1L, orders = listOf(first, second)
+        )
+        val summary = RiderEarningsCalculator.calculateTripEarning(
+            trip, emptyMap(),
+            AdminSettings(riderMinTripEarning = 20.0, riderBaseDistanceKm = 2.0, riderPerKmRate = 6.0),
+            deliveredOnly = true
+        )
+        assertEquals(2.0, summary.totalDistanceKm!!, 0.001)
+        assertEquals(20.0, summary.totalEarning, 0.001)
+        assertFalse(summary.isLocked)
+    }
+
+    @Test
     fun `completed checkout keeps Worker allocated total after Admin rate changes`() {
         val o1 = OrderRecord(
             orderId = "o1", status = "DELIVERED", riderEarning = 10.0, distanceKm = 2.0
