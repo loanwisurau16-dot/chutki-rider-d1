@@ -4100,6 +4100,13 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       `).bind(store.id).all(),
       env.DB.prepare(`
         SELECT
+          COUNT(*) AS total_order_count,
+          COUNT(CASE WHEN LOWER(o.status) NOT IN ('delivered','cancelled','canceled','refunded')
+            AND LOWER(COALESCE(o.payment_status,''))<>'refunded' THEN 1 END) AS in_progress_order_count,
+          COUNT(CASE WHEN LOWER(o.status)='delivered'
+            AND LOWER(COALESCE(o.payment_status,'')) NOT IN ('paid','verified','completed','refunded') THEN 1 END) AS pending_payment_order_count,
+          COUNT(CASE WHEN LOWER(o.status) IN ('cancelled','canceled','refunded')
+            OR LOWER(COALESCE(o.payment_status,''))='refunded' THEN 1 END) AS reversed_order_count,
           COUNT(CASE WHEN LOWER(o.status)='delivered'
             AND LOWER(o.payment_status) IN ('paid','verified','completed') THEN 1 END) AS delivered_order_count,
           COALESCE(SUM(CASE WHEN LOWER(o.status)='delivered'
@@ -4126,7 +4133,10 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
         SELECT
           COALESCE(SUM(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PAID','PROCESSING')
             THEN amount_paise ELSE 0 END),0) AS payout_reserved_paise,
-          COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS payout_paid_paise
+          COALESCE(SUM(CASE WHEN UPPER(status)='PAID' THEN amount_paise ELSE 0 END),0) AS payout_paid_paise,
+          COUNT(CASE WHEN UPPER(status)='PAID' THEN 1 END) AS payout_paid_count,
+          COUNT(CASE WHEN UPPER(status) IN ('PENDING','APPROVED','PROCESSING') THEN 1 END) AS payout_pending_count,
+          COUNT(CASE WHEN UPPER(status)='REJECTED' THEN 1 END) AS payout_rejected_count
         FROM store_payouts WHERE store_id=?
       `).bind(store.id).first()
     ]);
@@ -4161,12 +4171,19 @@ if (url.pathname === "/api/store/earnings" && request.method === "GET") {
       ledger, payouts,
       totals:{
         basis:"LIFETIME_D1_SETTLED_DELIVERIES",
+        totalOrderCount:Number(lifetimeTotals.total_order_count||0),
+        inProgressOrderCount:Number(lifetimeTotals.in_progress_order_count||0),
+        pendingPaymentOrderCount:Number(lifetimeTotals.pending_payment_order_count||0),
+        reversedOrderCount:Number(lifetimeTotals.reversed_order_count||0),
         deliveredOrderCount:Number(lifetimeTotals.delivered_order_count||0),
         grossAmountPaise:gross,
         commissionAmountPaise:commission,
         storeEarningPaise:storeEarning,
         payoutPaidPaise:paidPayouts,
         payoutReservedPaise:reservedPayouts,
+        payoutPaidCount:Number(payoutTotals.payout_paid_count||0),
+        payoutPendingCount:Number(payoutTotals.payout_pending_count||0),
+        payoutRejectedCount:Number(payoutTotals.payout_rejected_count||0),
         availablePaise:Math.max(0,storeEarning-reservedPayouts),
         ledgerRowsReturned:ledger.length,
         ledgerRowsLimit:500
@@ -8702,6 +8719,12 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             SELECT o.id,o.rider_id,u.name AS rider_name,u.phone AS rider_phone,
               o.created_at,o.updated_at,o.total_paise,o.payment_method,o.payment_status,
               o.rider_earning_paise,o.distance_km,
+              COALESCE(NULLIF(o.batch_group_id,''),o.id) AS batch_group_id,
+              CASE WHEN COALESCE(o.batch_group_id,'')='' THEN 1 ELSE
+                (SELECT COUNT(*) FROM orders grouped
+                 WHERE grouped.customer_id=o.customer_id
+                   AND grouped.batch_group_id=o.batch_group_id)
+              END AS checkout_group_order_count,
               CASE WHEN o.delivery_latitude IS NOT NULL AND o.delivery_longitude IS NOT NULL
                 AND s.latitude IS NOT NULL AND s.longitude IS NOT NULL THEN 1 ELSE 0 END AS has_delivery_coordinates,
               COALESCE((
