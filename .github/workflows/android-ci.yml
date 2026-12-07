@@ -159,6 +159,26 @@ jobs:
           console.log('Rider acceptance timer starts from actual dispatch assignment time: PASS');
           NODE
 
+      - name: Verify fast Rider startup and batched first sync
+        run: |
+          node --test cloudflare-backend/tests/rider-sync-startup-performance.test.mjs
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          const viewModel = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          const start = viewModel.indexOf('    init {');
+          const end = viewModel.indexOf('    private fun cancelUserListeners()', start);
+          assert.ok(start >= 0 && end > start, 'FleetViewModel init section must exist');
+          const init = viewModel.slice(start, end);
+          const ioLaunch = init.indexOf('viewModelScope.launch(Dispatchers.IO)');
+          const defaultLaunch = init.indexOf('viewModelScope.launch(Dispatchers.Default)');
+          const notificationSetup = init.indexOf('FleetNotificationHelper.ensureChannels(application)');
+          const securityScan = init.indexOf('SecurityShield.scanDeviceSecurity(application)');
+          assert.ok(ioLaunch >= 0 && notificationSetup > ioLaunch, 'Notification channel setup must run on IO');
+          assert.ok(defaultLaunch >= 0 && securityScan > defaultLaunch, 'Device security scan must run off the main thread');
+          console.log('Fast Rider startup thread contract: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 

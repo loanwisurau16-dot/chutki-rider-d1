@@ -199,13 +199,25 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
     private var isRegisteringProfile = false
 
     init {
-        FleetNotificationHelper.ensureChannels(application)
-        val initialSecurity = SecurityShield.scanDeviceSecurity(application)
+        // Keep the first Compose frame free of Binder, filesystem and class-loading work.
+        // Notification channels and device integrity scanning are non-UI startup tasks.
         _uiState.update {
             it.copy(
-                hasNotificationPermission = FleetNotificationHelper.hasNotificationPermission(application),
-                securityReport = initialSecurity
+                hasNotificationPermission = FleetNotificationHelper.hasNotificationPermission(application)
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { FleetNotificationHelper.ensureChannels(application) }
+                .onFailure { Log.w("FleetViewModel", "Notification channel setup deferred", it) }
+        }
+        viewModelScope.launch(Dispatchers.Default) {
+            val initialSecurity = runCatching {
+                SecurityShield.scanDeviceSecurity(application)
+            }.getOrElse { error ->
+                Log.w("FleetViewModel", "Initial device security scan unavailable", error)
+                DeviceSecurityReport()
+            }
+            _uiState.update { it.copy(securityReport = initialSecurity) }
         }
         viewModelScope.launch {
             FleetBackgroundService.isRunning.collect { running ->

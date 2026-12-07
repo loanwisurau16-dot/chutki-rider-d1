@@ -106,6 +106,8 @@ jobs:
         run: node --test cloudflare-backend/tests/store-payout-atomic-guard.test.mjs
       - name: Admin Rider lifetime COD ledger regression tests
         run: node --test cloudflare-backend/tests/admin-rider-cod-ledger.test.mjs
+      - name: Rider first-sync N+1 query regression test
+        run: node --test cloudflare-backend/tests/rider-sync-startup-performance.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
       - name: Persistent Rider session refresh regression tests
