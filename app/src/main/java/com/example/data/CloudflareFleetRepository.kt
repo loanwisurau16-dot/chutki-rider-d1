@@ -853,14 +853,12 @@ class CloudflareFleetRepository(context: Context) {
         engine.triggerImmediateSync()
     }
 
-    @Suppress("UNUSED_PARAMETER")
     suspend fun completeDelivery(
         orderIds: List<String>,
         uid: String,
         deliveryPin: String,
-        deliveryProofPhoto: String? = null,
-        orderEarnings: Map<String, OrderEarningBreakdown> = emptyMap()
-    ) {
+        deliveryProofPhoto: String? = null
+    ): JSONObject {
         // The Worker derives earnings from verified D1 store/customer coordinates.
         // Client-supplied earnings are deliberately not trusted or submitted.
         val payload = JSONObject()
@@ -871,8 +869,9 @@ class CloudflareFleetRepository(context: Context) {
         if (!deliveryProofPhoto.isNullOrBlank()) {
             payload.put("delivery_proof_photo", deliveryProofPhoto)
         }
-        engine.requestJson("POST", "/api/rider/complete-orders", payload).getOrThrow()
+        val result = engine.requestJson("POST", "/api/rider/complete-orders", payload).getOrThrow()
         engine.triggerImmediateSync()
+        return result
     }
 
     suspend fun submitEmergencyRequest(
