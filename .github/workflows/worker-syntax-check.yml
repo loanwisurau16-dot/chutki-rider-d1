@@ -80,6 +80,8 @@ jobs:
         run: grep -q "CREATE TABLE IF NOT EXISTS rider_cod_settlement_allocations" cloudflare-backend/migrations/0013_rider_cod_settlement_order_allocations.sql
       - name: Customer refund idempotency and wallet-credit regression tests
         run: node --test cloudflare-backend/tests/customer-refund-idempotency.test.mjs
+      - name: Store earnings ledger classification regression tests
+        run: node --test cloudflare-backend/tests/store-earnings-ledger-classification.test.mjs
       - name: Global Store/Rider payout reference and terminal-state regression tests
         run: node --test cloudflare-backend/tests/global-payout-reference-guard.test.mjs
       - name: Verify global payout reference migration exists
