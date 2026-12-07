@@ -7558,7 +7558,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(!sid||!Number.isSafeInteger(amount)||amount<=0||!["UPI","CASH","BANK"].includes(mode)) {
             return response({success:false,message:"Invalid store payout"},400);
           }
-          if(mode==="UPI"&&!/^\\d{12}$/.test(ref)) {
+          if(mode==="UPI"&&!/^\d{12}$/.test(ref)) {
             return response({success:false,message:"A valid 12-digit UPI reference is required for a Store payout"},400);
           }
           const store=await env.DB.prepare("SELECT id FROM stores WHERE id=? LIMIT 1").bind(sid).first();
