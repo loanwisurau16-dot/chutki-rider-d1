@@ -8,6 +8,7 @@ const here=path.dirname(fileURLToPath(import.meta.url));
 const worker=fs.readFileSync(path.resolve(here,"../src/index.js"),"utf8");
 const schema=fs.readFileSync(path.resolve(here,"../schema.sql"),"utf8");
 const migration=fs.readFileSync(path.resolve(here,"../migrations/0011_unique_store_paid_reference.sql"),"utf8");
+const globalReferenceMigration=fs.readFileSync(path.resolve(here,"../migrations/0012_global_payout_payment_references.sql"),"utf8");
 const start=worker.indexOf('if (b.action === "store-payout-create")');
 const end=worker.indexOf('if (b.action === "payout-update")',start);
 assert.ok(start>=0&&end>start,"Store payout create action is missing");
@@ -25,7 +26,8 @@ test("Store payouts recalculate full D1 balance and historical commission inside
     "UPPER(status)='PAID'",
     "UPPER(status) IN ('PENDING','APPROVED','PROCESSING')",
     "AND NOT EXISTS(",
-    "env.DB.batch([",
+    "const statements = [",
+    "env.DB.batch(statements)",
     "Number(results?.[0]?.meta?.changes||0)!==1",
     "STORE_PAYOUT_BALANCE_CHANGED",
     "STORE_PAYOUT_EXCEEDS_BALANCE"
@@ -39,4 +41,6 @@ test("Paid Store payout references have a case-insensitive unique database guard
   assert.ok(migration.includes(index),"Production migration is missing the paid-reference index");
   assert.ok(migration.includes("lower(payment_reference)"));
   assert.ok(migration.includes("UPPER(status)='PAID'"));
+  assert.ok(globalReferenceMigration.includes("CREATE TABLE IF NOT EXISTS payout_payment_references"));
+  assert.ok(globalReferenceMigration.includes("reference_norm TEXT PRIMARY KEY"));
 });
