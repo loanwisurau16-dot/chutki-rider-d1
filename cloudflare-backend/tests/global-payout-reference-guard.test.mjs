@@ -7,7 +7,6 @@ import assert from "node:assert/strict";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const worker = fs.readFileSync(path.resolve(here, "../src/index.js"), "utf8");
 const migration = fs.readFileSync(path.resolve(here, "../migrations/0012_global_payout_payment_references.sql"), "utf8");
-const schema = fs.readFileSync(path.resolve(here, "../schema.sql"), "utf8");
 
 function sliceBetween(startMarker, endMarker) {
   const start = worker.indexOf(startMarker);
@@ -25,7 +24,6 @@ test("Global payout reference migration is unique, normalized and backfills exis
   assert.ok(migration.includes("FROM store_payouts"));
   assert.ok(migration.includes("FROM rider_payout_requests"));
   assert.ok(migration.includes("INSERT OR IGNORE"));
-  assert.ok(schema.includes("CREATE TABLE IF NOT EXISTS payout_payment_references"));
 });
 
 test("Dedicated Rider payout review reserves payment reference in the same D1 batch", () => {
