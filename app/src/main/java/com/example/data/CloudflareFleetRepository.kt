@@ -69,8 +69,14 @@ class CloudflareFleetRepository(context: Context) {
 
     companion object {
         private const val TAG = "CloudflareFleetRepo"
-        private const val SYNC_INTERVAL_MS = 4_000L
+        private const val SYNC_ACTIVE_INTERVAL_MS = 4_000L
+        private const val SYNC_IDLE_INTERVAL_MS = 8_000L
         private const val PUBLIC_SETTINGS_INTERVAL_MS = 30_000L
+        private val TERMINAL_ORDER_STATUSES = setOf(
+            "DELIVERED", "COMPLETED", "CANCELLED", "CANCELED",
+            "CANCELLED_BY_ADMIN", "CANCELED_BY_ADMIN", "REJECTED",
+            "FAILED", "EXPIRED", "RETURNED"
+        )
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private const val PLACEHOLDER_HOST = "chutki-rider-api.example.workers.dev"
 
@@ -206,7 +212,12 @@ class CloudflareFleetRepository(context: Context) {
             syncLoopJob = scope.launch {
                 while (isActive && authUser.value?.uid == uid) {
                     fetchRiderSyncOnce(uid)
-                    delay(SYNC_INTERVAL_MS)
+                    // Keep dispatch and trip changes responsive during active work.
+                    // When there are no active assigned orders, reduce idle D1 polling by 50%.
+                    val hasActiveAssignedOrder = snapshot.value.assignedOrders.values.any { order ->
+                        order.status.trim().uppercase() !in TERMINAL_ORDER_STATUSES
+                    }
+                    delay(if (hasActiveAssignedOrder) SYNC_ACTIVE_INTERVAL_MS else SYNC_IDLE_INTERVAL_MS)
                 }
             }
         }
