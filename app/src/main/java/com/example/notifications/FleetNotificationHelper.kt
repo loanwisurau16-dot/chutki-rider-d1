@@ -53,6 +53,9 @@ object FleetNotificationHelper {
 
     private val tripNotifCounter = AtomicInteger(2000)
 
+    private fun assignedOrderSoundUri(context: Context): Uri =
+        Uri.parse("android.resource://${context.packageName}/${R.raw.order_assigned}")
+
     fun hasNotificationPermission(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -69,7 +72,7 @@ object FleetNotificationHelper {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
         val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        val assignedOrderSound = Uri.parse("android.resource://${context.packageName}/${R.raw.order_assigned}")
+        val assignedOrderSound = assignedOrderSoundUri(context)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -243,6 +246,7 @@ object FleetNotificationHelper {
         }
         val body = "${address.ifBlank { "Gossaigaon" }} • $paymentLabel — Tap to accept before timer expires."
 
+        val assignedOrderSound = assignedOrderSoundUri(context)
         val notif = NotificationCompat.Builder(context, CHANNEL_NEW_TRIP_ASSIGNED)
             .setSmallIcon(R.drawable.ic_stat_fleet)
             .setContentTitle(title)
@@ -296,6 +300,7 @@ object FleetNotificationHelper {
         if (!hasNotificationPermission(context)) return false
         ensureChannels(context)
         val body = "Background dispatch alerts are working! You will receive new trips & Admin notices even when the app is minimized."
+        val assignedOrderSound = assignedOrderSoundUri(context)
         val notif = NotificationCompat.Builder(context, CHANNEL_NEW_TRIP_ASSIGNED)
             .setSmallIcon(R.drawable.ic_stat_fleet)
             .setContentTitle("Chutki Rider — Alerts Active")
