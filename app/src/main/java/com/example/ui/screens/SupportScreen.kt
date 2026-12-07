@@ -31,6 +31,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,6 +48,7 @@ import com.example.R
 import com.example.data.AdminSettings
 import com.example.data.FeedbackRecord
 import com.example.data.SecurityUtils
+import com.example.ui.components.RiderSearchFilterBar
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
@@ -59,6 +64,17 @@ fun SupportScreen(
     feedbacks: List<FeedbackRecord>,
     onOpenFeedbackModal: () -> Unit
 ) {
+    var ticketSearch by remember { mutableStateOf("") }
+    var ticketFilter by remember { mutableStateOf("ALL") }
+    val filteredFeedbacks = remember(feedbacks, ticketSearch, ticketFilter) {
+        val query = ticketSearch.trim().lowercase()
+        feedbacks.filter { ticket ->
+            val status = ticket.status.trim().uppercase()
+            val matchesStatus = ticketFilter == "ALL" || status == ticketFilter
+            val searchable = "${ticket.id} ${ticket.subject} ${ticket.message} ${ticket.adminReply} ${ticket.status}".lowercase()
+            matchesStatus && (query.isBlank() || searchable.contains(query))
+        }
+    }
     val context = LocalContext.current
     val waDigits = SecurityUtils.formatWhatsAppDigits(
         adminSettings.supportWhatsapp.ifBlank { adminSettings.supportPhone }
@@ -185,9 +201,24 @@ fun SupportScreen(
 
         item {
             Text(
-                text = "Your Support Tickets (${feedbacks.size})",
+                text = "Your Support Tickets (${filteredFeedbacks.size} / ${feedbacks.size})",
                 style = MaterialTheme.typography.titleSmall,
                 color = TextPrimary
+            )
+        }
+        item {
+            RiderSearchFilterBar(
+                searchValue = ticketSearch,
+                onSearchChange = { ticketSearch = it },
+                searchPlaceholder = "Search ticket ID, subject, message or reply...",
+                selectedFilter = ticketFilter,
+                onFilterChange = { ticketFilter = it },
+                filterOptions = listOf(
+                    "ALL" to "All tickets",
+                    "OPEN" to "Open",
+                    "RESOLVED" to "Resolved"
+                ),
+                testTag = "rider_support_tickets"
             )
         }
 
@@ -211,8 +242,12 @@ fun SupportScreen(
                     }
                 }
             }
+        } else if (filteredFeedbacks.isEmpty()) {
+            item {
+                Text("No support tickets match this search or status.", color = TextMuted)
+            }
         } else {
-            items(feedbacks, key = { it.id.ifBlank { "${it.subject}_${it.createdAt}" } }) { fb ->
+            items(filteredFeedbacks, key = { it.id.ifBlank { "${it.subject}_${it.createdAt}" } }) { fb ->
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
