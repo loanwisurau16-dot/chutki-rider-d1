@@ -1356,7 +1356,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     paymentStatus = first.paymentStatus,
                     emergencyAlert = orders.any { it.emergencyAlert },
                     emergencyDetails = first.emergencyDetails,
-                    assignedAt = first.assignedAt ?: first.createdAt ?: System.currentTimeMillis(),
+                    assignedAt = first.assignedAt ?: first.updatedAt ?: first.createdAt ?: System.currentTimeMillis(),
                     orders = orders
                 )
             }

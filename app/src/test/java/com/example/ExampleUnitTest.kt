@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.OrderRecord
 import com.example.data.PickupCodeAccessPolicy
+import com.example.data.resolveAssignmentStartedAtMs
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -14,6 +15,45 @@ class ExampleUnitTest {
   @Test
   fun addition_isCorrect() {
     assertEquals(4, 2 + 2)
+  }
+
+  @Test
+  fun acceptanceCountdownStartsAtAssignmentNotOrderCreation() {
+    val createdAtMs = 1_000_000L
+    val assignedAtMs = createdAtMs + 39_000L
+    val nowMs = assignedAtMs
+
+    val countdownAnchor = resolveAssignmentStartedAtMs(
+      explicitAssignedAtMs = null,
+      dispatchUpdatedAtMs = assignedAtMs,
+      createdAtMs = createdAtMs
+    )
+
+    assertEquals(assignedAtMs, countdownAnchor)
+    val remainingSeconds = 45 - ((nowMs - countdownAnchor!!) / 1_000L).toInt()
+    assertEquals(45, remainingSeconds)
+
+    // This reproduces the previous bug: a 45-second window appeared as 6 seconds
+    // when the Rider app incorrectly used the order's older createdAt timestamp.
+    val oldRemainingSeconds = 45 - ((nowMs - createdAtMs) / 1_000L).toInt()
+    assertEquals(6, oldRemainingSeconds)
+  }
+
+  @Test
+  fun explicitAssignmentTimestampWinsAndLegacyOrdersFallbackSafely() {
+    val explicitAssignedAtMs = 2_000_000L
+    val dispatchUpdatedAtMs = 2_004_000L
+    val createdAtMs = 1_900_000L
+
+    assertEquals(
+      explicitAssignedAtMs,
+      resolveAssignmentStartedAtMs(explicitAssignedAtMs, dispatchUpdatedAtMs, createdAtMs)
+    )
+    assertEquals(
+      createdAtMs,
+      resolveAssignmentStartedAtMs(null, null, createdAtMs)
+    )
+    assertNull(resolveAssignmentStartedAtMs(null, null, null))
   }
 
   @Test

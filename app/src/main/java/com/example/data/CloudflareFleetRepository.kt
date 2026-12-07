@@ -1180,7 +1180,13 @@ private fun parseOrders(raw: Any): Map<String, OrderRecord> {
             assignedRiderId = obj.strOrNull("assignedRiderId"),
             riderAccepted = if (obj.has("riderAccepted") && !obj.isNull("riderAccepted")) obj.boolOrDefault("riderAccepted", false) else null,
             riderAcceptedAt = obj.longOrNull("riderAcceptedAt"),
+            assignedAt = resolveAssignmentStartedAtMs(
+                explicitAssignedAtMs = obj.longOrNull("assignedAt"),
+                dispatchUpdatedAtMs = obj.longOrNull("updatedAt"),
+                createdAtMs = obj.longOrNull("createdAt")
+            ),
             createdAt = obj.longOrNull("createdAt"),
+            updatedAt = obj.longOrNull("updatedAt"),
             deliveredAt = obj.longOrNull("deliveredAt"),
             pickupOtp = obj.strOrNull("pickupOtp") ?: obj.strOrNull("pickupCode"),
             pickupOtpHash = obj.strOrNull("pickupOtpHash"),

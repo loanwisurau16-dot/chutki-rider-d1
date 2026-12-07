@@ -62,6 +62,25 @@ data class OrderItem(
     val qty: Int = 1
 )
 
+/**
+ * Resolve the moment an incoming Rider trip's acceptance window started.
+ *
+ * The D1 dispatcher writes orders.updated_at at the same time it assigns rider_id.
+ * The Rider sync API exposes that value as updatedAt. Using createdAt instead
+ * incorrectly consumes the acceptance window while the order is still awaiting
+ * Store/Admin dispatch (for example, a 45s window can arrive with only 6s left).
+ * Prefer a dedicated assignedAt value when the API provides one, then the
+ * dispatch-updated timestamp, and use createdAt only for legacy records.
+ */
+fun resolveAssignmentStartedAtMs(
+    explicitAssignedAtMs: Long?,
+    dispatchUpdatedAtMs: Long?,
+    createdAtMs: Long?
+): Long? =
+    explicitAssignedAtMs?.takeIf { it > 0L }
+        ?: dispatchUpdatedAtMs?.takeIf { it > 0L }
+        ?: createdAtMs?.takeIf { it > 0L }
+
 data class OrderRecord(
     val orderId: String = "",
     val batchGroupId: String = "",
