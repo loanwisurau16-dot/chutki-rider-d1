@@ -29,6 +29,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +49,7 @@ import com.example.data.RiderEarningsCalculator
 import com.example.data.RiderPayoutRecord
 import com.example.data.RiderProfile
 import com.example.ui.components.StatusPill
+import com.example.ui.components.RiderSearchFilterBar
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.SkyDark
@@ -67,6 +72,19 @@ fun EarningsScreen(
     onOpenWithdrawModal: () -> Unit,
     onOpenProfile: () -> Unit = {}
 ) {
+    var payoutSearch by remember { mutableStateOf("") }
+    var payoutFilter by remember { mutableStateOf("ALL") }
+    val filteredPayouts = remember(payouts, payoutSearch, payoutFilter) {
+        val query = payoutSearch.trim().lowercase()
+        payouts.filter { payout ->
+            val status = payout.status.trim().uppercase()
+            val matchesStatus = payoutFilter == "ALL" || status == payoutFilter
+            val searchable = "${payout.id} ${payout.status} ${payout.riderUpiId} ${payout.adminRef} ${payout.amount}"
+                .lowercase()
+            matchesStatus && (query.isBlank() || searchable.contains(query))
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -259,6 +277,23 @@ fun EarningsScreen(
                 color = TextPrimary
             )
         }
+        item {
+            RiderSearchFilterBar(
+                searchValue = payoutSearch,
+                onSearchChange = { payoutSearch = it },
+                searchPlaceholder = "Search payout ID, UPI, Admin ref or amount...",
+                selectedFilter = payoutFilter,
+                onFilterChange = { payoutFilter = it },
+                filterOptions = listOf(
+                    "ALL" to "All",
+                    "PENDING" to "Pending",
+                    "APPROVED" to "Approved",
+                    "PAID" to "Paid",
+                    "REJECTED" to "Rejected"
+                ),
+                testTag = "earnings_payouts"
+            )
+        }
         if (payouts.isEmpty()) {
             item {
                 Surface(
@@ -292,8 +327,12 @@ fun EarningsScreen(
                     }
                 }
             }
+        } else if (filteredPayouts.isEmpty()) {
+            item {
+                Text("No payout records match this search or status.", color = TextMuted)
+            }
         } else {
-            items(payouts, key = { "pay_${it.id}" }) { p ->
+            items(filteredPayouts, key = { "pay_${it.id}" }) { p ->
                 Surface(
                     color = TerminalSurface,
                     shape = RoundedCornerShape(12.dp),
