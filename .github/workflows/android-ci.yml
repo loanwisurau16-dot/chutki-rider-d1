@@ -99,6 +99,28 @@ jobs:
           console.log('Rider acceptance, Ready, Store arrival, code and order identity contract: PASS');
           NODE
 
+      - name: Verify single Rider trip earning UI matches the canonical Worker
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const viewModel = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          const calculator = fs.readFileSync('app/src/main/java/com/example/data/RiderEarningsCalculator.kt', 'utf8');
+          const model = fs.readFileSync('app/src/main/java/com/example/data/Models.kt', 'utf8');
+          const parser = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          const worker = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const tripHelper = fs.readFileSync('cloudflare-backend/src/trip-earnings.mjs', 'utf8');
+          assert.ok(viewModel.includes('RiderEarningsCalculator.calculateTripEarning('), 'Delivery success toast must use trip-level earning');
+          assert.ok(!viewModel.includes('orderEarnings.values.sumOf'), 'Do not sum a separate minimum for every Store order');
+          assert.ok(model.includes('val pickupVerifiedAt: Long? = null'), 'Order model must carry authoritative Store pickup time');
+          assert.ok(parser.includes('pickupVerifiedAt = obj.longOrNull("pickupVerifiedAt")'), 'Rider parser must map pickup verification time');
+          assert.ok(calculator.includes('allPickupTimesKnown') && calculator.includes('minimumPay + extraKm * perKmRate'), 'App preview must use one minimum plus started extra kilometres per trip');
+          assert.ok(calculator.includes('flat/trip'), 'Flat earning label must say per trip, not per order');
+          assert.ok(worker.includes('calculateCheckoutTripEarning(') && worker.includes('CHECKOUT_TRIP_NOT_READY'), 'Worker must calculate one complete checkout trip and reject partial completion');
+          assert.ok(tripHelper.includes('totalEarningPaise') && tripHelper.includes('distanceBonusPaise'), 'Worker helper must allocate the one trip earning total');
+          console.log('Single Rider, checkout-level earning UI/Worker contract: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
