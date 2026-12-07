@@ -67,6 +67,11 @@ CREATE TABLE IF NOT EXISTS orders (   id TEXT PRIMARY KEY,   customer_id TEXT NO
 
 CREATE TABLE IF NOT EXISTS payments (   id TEXT PRIMARY KEY,   order_id TEXT NOT NULL REFERENCES orders(id),   gateway TEXT NOT NULL,   gateway_payment_id TEXT,   amount_paise INTEGER NOT NULL,   status TEXT NOT NULL DEFAULT 'pending',   created_at TEXT DEFAULT CURRENT_TIMESTAMP );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_one_active_gateway_attempt
+  ON payments(UPPER(gateway),order_id)
+  WHERE UPPER(gateway) IN ('PAYTM','FAMGATEWAY')
+    AND LOWER(status) IN ('initiating','initiated','pending');
+
 CREATE TABLE IF NOT EXISTS products (   id TEXT PRIMARY KEY,   store_id TEXT NOT NULL REFERENCES stores(id),   name TEXT NOT NULL,   description TEXT,   price_paise INTEGER NOT NULL CHECK(price_paise >= 0),   stock INTEGER NOT NULL DEFAULT 0 CHECK(stock >= 0),   image_key TEXT,   active INTEGER NOT NULL DEFAULT 1,   created_at TEXT DEFAULT CURRENT_TIMESTAMP , mrp_paise INTEGER NOT NULL DEFAULT 0, discount_percent INTEGER NOT NULL DEFAULT 0, category TEXT, search_keywords TEXT, available INTEGER NOT NULL DEFAULT 1, admin_approved INTEGER NOT NULL DEFAULT 0, approval_status TEXT NOT NULL DEFAULT 'PENDING', rejection_reason TEXT, approved_at TEXT, approved_by TEXT, rejected_at TEXT, rejected_by TEXT, updated_at TEXT);
 
 CREATE TABLE IF NOT EXISTS refund_requests (id TEXT PRIMARY KEY,order_id TEXT NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,customer_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,amount_paise INTEGER NOT NULL CHECK(amount_paise >= 0),reason TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING','APPROVED','REJECTED','PROCESSED')),admin_note TEXT NOT NULL DEFAULT '',reviewed_by TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
