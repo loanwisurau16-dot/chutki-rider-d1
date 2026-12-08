@@ -1,5 +1,5 @@
 name: Worker HTTP Smoke Tests
-# Post-deploy validation recheck: Chutki API Worker version 175 (checkout-group Rider earnings and Store finance guards).
+# Post-deploy validation: Chutki API Worker v178 (batched Rider initial sync; preserve D1 and secrets).
 # Runs against the live Worker after a source deployment; never mutates D1.
 
 on:
