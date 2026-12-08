@@ -47,7 +47,7 @@ jobs:
             exit 1
           fi
           echo "Rider Worker mirror matches the canonical Customer Worker source."
-          for module in rider-dispatch.mjs pickup-code-crypto.mjs checkout-math.mjs paytm-checksum.mjs trip-earnings.mjs; do
+          for module in rider-dispatch.mjs pickup-code-crypto.mjs checkout-math.mjs paytm-checksum.mjs trip-earnings.mjs customer-cod-restriction.mjs store-earnings-ledger.mjs store-payout-limits.mjs; do
             git show FETCH_HEAD:cloudflare-worker/src/$module > "/tmp/canonical-$module"
             if ! cmp -s "cloudflare-backend/src/$module" "/tmp/canonical-$module"; then
               echo "Rider Worker module mirror is out of sync: $module"
@@ -108,6 +108,8 @@ jobs:
         run: node --test cloudflare-backend/tests/admin-rider-cod-ledger.test.mjs
       - name: Rider first-sync N+1 query regression test
         run: node --test cloudflare-backend/tests/rider-sync-startup-performance.test.mjs
+      - name: Customer COD restriction seven-day expiry and override regression tests
+        run: node --test cloudflare-backend/tests/customer-cod-restriction.test.mjs
       - name: Rider email verification regression tests
         run: node --test cloudflare-backend/tests/rider-email-verification.test.mjs
       - name: Persistent Rider session refresh regression tests
