@@ -2,6 +2,7 @@ package com.example
 
 import com.example.data.OrderRecord
 import com.example.data.PickupCodeAccessPolicy
+import com.example.data.normalizeRiderKycStatus
 import com.example.data.resolveAssignmentStartedAtMs
 import org.junit.Assert.*
 import org.junit.Test
@@ -54,6 +55,18 @@ class ExampleUnitTest {
       resolveAssignmentStartedAtMs(null, null, createdAtMs)
     )
     assertNull(resolveAssignmentStartedAtMs(null, null, null))
+  }
+
+  @Test
+  fun riderKycApprovedBackendStatusIsDisplayedAsVerified() {
+    assertEquals("VERIFIED", normalizeRiderKycStatus("approved"))
+    assertEquals("VERIFIED", normalizeRiderKycStatus("APPROVED"))
+    assertEquals("VERIFIED", normalizeRiderKycStatus("verified"))
+    assertEquals("PENDING", normalizeRiderKycStatus("pending"))
+    assertEquals("PENDING", normalizeRiderKycStatus("under_review"))
+    assertEquals("REJECTED", normalizeRiderKycStatus("rejected"))
+    assertEquals("NOT_SUBMITTED", normalizeRiderKycStatus(""))
+    assertEquals("NOT_SUBMITTED", normalizeRiderKycStatus("not_submitted"))
   }
 
   @Test
