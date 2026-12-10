@@ -27,6 +27,21 @@ object RiderEarningsCalculator {
                 .sumOf { it.amount.takeIf { amount -> amount.isFinite() && amount > 0.0 } ?: 0.0 }
         )
 
+    /**
+     * The sync summary is authoritative when current, but may briefly lag a just-verified
+     * settlement. Never let a stale lower summary hide a verified deposit already present
+     * in the settlement feed. D1 guards prevent deposits exceeding collected COD.
+     */
+    fun resolveVerifiedCodDepositedTotal(
+        authoritativeTotal: Double?,
+        settlements: List<SettlementRecord>
+    ): Double {
+        val safeAuthoritative = authoritativeTotal
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?: 0.0
+        return round2(max(safeAuthoritative, calculateVerifiedCodDeposits(settlements)))
+    }
+
     fun calculatePendingCodSettlements(settlements: List<SettlementRecord>): Double =
         round2(
             settlements.asSequence()
