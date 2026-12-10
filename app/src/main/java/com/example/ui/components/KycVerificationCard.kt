@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ImageCompressUtils
 import com.example.data.RiderKycInfo
+import com.example.data.normalizeRiderKycStatus
 import com.example.ui.theme.AmberLight
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.CrimsonDanger
@@ -94,8 +95,16 @@ fun KycVerificationCard(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val normalizedKycStatus = normalizeRiderKycStatus(kyc.kycStatus)
     var expanded by rememberSaveable(riderUid) {
-        mutableStateOf(kyc.kycStatus == "NOT_SUBMITTED" || kyc.kycStatus == "REJECTED")
+        mutableStateOf(normalizedKycStatus == "NOT_SUBMITTED" || normalizedKycStatus == "REJECTED")
+    }
+    LaunchedEffect(riderUid, normalizedKycStatus) {
+        if (normalizedKycStatus == "VERIFIED" || normalizedKycStatus == "PENDING") {
+            expanded = false
+        } else if (normalizedKycStatus == "NOT_SUBMITTED" || normalizedKycStatus == "REJECTED") {
+            expanded = true
+        }
     }
     var licenseNo by rememberSaveable(riderUid) { mutableStateOf(kyc.licenseNumber) }
     var vehicleReg by rememberSaveable(riderUid) { mutableStateOf(kyc.vehicleRegNumber) }
@@ -140,7 +149,7 @@ fun KycVerificationCard(
         }
     }
 
-    val (statusLabel, accent) = when (kyc.kycStatus) {
+    val (statusLabel, accent) = when (normalizedKycStatus) {
         "VERIFIED" -> "VERIFIED BY ADMIN" to EmeraldBright
         "PENDING" -> "UNDER ADMIN REVIEW" to SkyInfo
         "REJECTED" -> "ACTION REQUIRED (REJECTED)" to CrimsonLight
@@ -169,7 +178,7 @@ fun KycVerificationCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        imageVector = if (kyc.kycStatus == "VERIFIED") Icons.Default.VerifiedUser else Icons.Default.Badge,
+                        imageVector = if (normalizedKycStatus == "VERIFIED") Icons.Default.VerifiedUser else Icons.Default.Badge,
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(20.dp)
@@ -202,12 +211,12 @@ fun KycVerificationCard(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(
-                            if (kyc.kycStatus == "REJECTED") CrimsonDanger.copy(alpha = 0.14f)
+                            if (normalizedKycStatus == "REJECTED") CrimsonDanger.copy(alpha = 0.14f)
                             else AmberWarning.copy(alpha = 0.12f)
                         )
                         .border(
                             1.dp,
-                            if (kyc.kycStatus == "REJECTED") CrimsonDanger else AmberWarning,
+                            if (normalizedKycStatus == "REJECTED") CrimsonDanger else AmberWarning,
                             RoundedCornerShape(10.dp)
                         )
                         .padding(10.dp)
@@ -216,7 +225,7 @@ fun KycVerificationCard(
                         text = "Admin KYC Note: ${kyc.kycNote}",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (kyc.kycStatus == "REJECTED") CrimsonLight else AmberLight
+                        color = if (normalizedKycStatus == "REJECTED") CrimsonLight else AmberLight
                     )
                 }
             }
@@ -393,7 +402,7 @@ fun KycVerificationCard(
                             Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = if (kyc.kycStatus == "NOT_SUBMITTED") "Submit KYC to Admin" else "Update & Resubmit KYC",
+                                text = if (normalizedKycStatus == "NOT_SUBMITTED") "Submit KYC to Admin" else "Update & Resubmit KYC",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
