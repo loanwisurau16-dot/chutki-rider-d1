@@ -1,5 +1,20 @@
 package com.example.data
 
+/**
+ * Backend/Admin stores the decision as APPROVED, while the Rider UI historically
+ * used VERIFIED. Normalize both into one display state so approved documents
+ * are never presented as "NOT SUBMITTED".
+ */
+fun normalizeRiderKycStatus(rawStatus: String): String {
+    return when (rawStatus.trim().uppercase()) {
+        "APPROVED", "VERIFIED" -> "VERIFIED"
+        "PENDING", "SUBMITTED", "UNDER_REVIEW", "IN_REVIEW" -> "PENDING"
+        "REJECTED" -> "REJECTED"
+        "", "NOT_SUBMITTED", "NOT SUBMITTED", "MISSING" -> "NOT_SUBMITTED"
+        else -> rawStatus.trim().uppercase()
+    }
+}
+
 data class RiderKycInfo(
     val licenseNumber: String = "",
     val vehicleRegNumber: String = "",
