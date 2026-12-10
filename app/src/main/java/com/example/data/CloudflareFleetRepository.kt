@@ -993,7 +993,9 @@ class CloudflareFleetRepository(context: Context) {
 private fun parseRiderProfile(uid: String, obj: JSONObject): RiderProfile {
     val kycObj = obj.optJSONObject("kyc") ?: JSONObject()
     val rawKycStatus = kycObj.optString("kycStatus")
+        .ifBlank { kycObj.optString("status") }
         .ifBlank { obj.optString("kycStatus") }
+        .ifBlank { obj.optString("kyc_status") }
         .ifBlank { "NOT_SUBMITTED" }
     val kyc = RiderKycInfo(
         licenseNumber = kycObj.optString("licenseNumber"),
@@ -1001,7 +1003,7 @@ private fun parseRiderProfile(uid: String, obj: JSONObject): RiderProfile {
         idLast4 = kycObj.optString("idLast4"),
         emergencyContactName = kycObj.optString("emergencyContactName"),
         emergencyContactPhone = kycObj.optString("emergencyContactPhone"),
-        kycStatus = rawKycStatus.uppercase(),
+        kycStatus = normalizeRiderKycStatus(rawKycStatus),
         kycNote = kycObj.optString("kycNote").ifBlank { obj.optString("kycNote") },
         idDocumentPhoto = kycObj.optString("idDocumentPhoto"),
         selfiePhoto = kycObj.optString("selfiePhoto"),
