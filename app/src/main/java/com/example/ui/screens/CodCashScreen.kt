@@ -75,7 +75,9 @@ fun CodCashScreen(
         val query = settlementSearch.trim().lowercase()
         settlements.filter { settlement ->
             val status = settlement.status.trim().uppercase()
-            val matchesStatus = settlementFilter == "ALL" || status == settlementFilter
+            // VERIFIED is the current backend status; APPROVED is the legacy filter label.
+            val filterStatus = if (status == "VERIFIED") "APPROVED" else status
+            val matchesStatus = settlementFilter == "ALL" || filterStatus == settlementFilter
             val searchable = "${settlement.id} ${settlement.utr} ${settlement.mode} ${settlement.status} ${settlement.amount}"
                 .lowercase()
             matchesStatus && (query.isBlank() || searchable.contains(query))
@@ -299,11 +301,12 @@ fun CodCashScreen(
                                 color = TextMuted
                             )
                         }
+                        val isSettled = s.status.equals("VERIFIED", true) || s.status.equals("APPROVED", true)
                         StatusPill(
                             text = s.status,
-                            bgColor = if (s.status == "APPROVED") EmeraldBright.copy(alpha = 0.2f) else AmberWarning.copy(alpha = 0.2f),
-                            textColor = if (s.status == "APPROVED") EmeraldBright else Color(0xFFFBBF24),
-                            borderColor = if (s.status == "APPROVED") EmeraldBright else AmberWarning
+                            bgColor = if (isSettled) EmeraldBright.copy(alpha = 0.2f) else AmberWarning.copy(alpha = 0.2f),
+                            textColor = if (isSettled) EmeraldBright else Color(0xFFFBBF24),
+                            borderColor = if (isSettled) EmeraldBright else AmberWarning
                         )
                     }
                 }
