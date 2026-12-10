@@ -2,6 +2,8 @@ package com.example
 
 import com.example.data.OrderRecord
 import com.example.data.PickupCodeAccessPolicy
+import com.example.data.RiderEarningsCalculator
+import com.example.data.SettlementRecord
 import com.example.data.normalizeRiderKycStatus
 import com.example.data.resolveAssignmentStartedAtMs
 import org.junit.Assert.*
@@ -67,6 +69,39 @@ class ExampleUnitTest {
     assertEquals("REJECTED", normalizeRiderKycStatus("rejected"))
     assertEquals("NOT_SUBMITTED", normalizeRiderKycStatus(""))
     assertEquals("NOT_SUBMITTED", normalizeRiderKycStatus("not_submitted"))
+  }
+
+  @Test
+  fun verifiedCodSettlementOverridesAStaleLowerFinancialSummary() {
+    val verified = listOf(
+      SettlementRecord(id = "ADM-744999", amount = 2847.00, status = "VERIFIED")
+    )
+
+    assertEquals(
+      2847.00,
+      RiderEarningsCalculator.resolveVerifiedCodDepositedTotal(0.0, verified),
+      0.001
+    )
+    assertEquals(
+      2847.00,
+      RiderEarningsCalculator.resolveVerifiedCodDepositedTotal(null, verified),
+      0.001
+    )
+    // A correct larger D1 lifetime total must never be reduced by the limited feed.
+    assertEquals(
+      5000.00,
+      RiderEarningsCalculator.resolveVerifiedCodDepositedTotal(5000.00, verified),
+      0.001
+    )
+    // Pending handovers are not treated as settled cash.
+    assertEquals(
+      0.0,
+      RiderEarningsCalculator.resolveVerifiedCodDepositedTotal(
+        0.0,
+        listOf(SettlementRecord(id = "pending", amount = 2847.00, status = "PENDING"))
+      ),
+      0.001
+    )
   }
 
   @Test
