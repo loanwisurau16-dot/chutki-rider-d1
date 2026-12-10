@@ -1424,7 +1424,10 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             val calculatedPendingPayout = state.riderPayouts.filter { it.status == "PENDING" || it.status == "APPROVED" }.sumOf { it.amount }
             val financialSummary = state.authoritativeFinancialSummary
             val lifetimeCodCollected = financialSummary?.codCollected ?: totalCodCollected
-            val lifetimeDeposited = financialSummary?.codDeposited ?: calculatedDeposited
+            val lifetimeDeposited = RiderEarningsCalculator.resolveVerifiedCodDepositedTotal(
+                financialSummary?.codDeposited,
+                state.riderSettlements
+            )
             val lifetimePendingSettlement = financialSummary?.codPendingSettlement ?: calculatedPendingSettlement
             val lifetimeCashInHand = (lifetimeCodCollected - lifetimeDeposited).coerceAtLeast(0.0)
             val lifetimeTotalEarned = financialSummary?.totalEarned ?: totalRiderEarned
