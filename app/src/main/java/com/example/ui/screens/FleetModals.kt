@@ -314,7 +314,7 @@ private fun PickupVerifyModalContent(
 
     Button(
         onClick = { showQrScanner = true },
-        enabled = !isBusy,
+        enabled = !isBusy && (mode != "UPI" || adminSettings.upiId.isNotBlank()),
         colors = ButtonDefaults.buttonColors(containerColor = SkyInfo, contentColor = Color.Black),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
@@ -972,48 +972,57 @@ private fun CodDepositModalContent(
 
     if (mode == "UPI") {
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-            Text(
-                "Admin UPI ID: ${adminSettings.upiId}",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Bold,
-                color = SkyInfo
-            )
-            Spacer(Modifier.height(10.dp))
-            Box(
-                modifier = Modifier
-                    .size(168.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color.White)
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                AsyncImage(
-                    model = qrUrl,
-                    contentDescription = stringResource(R.string.cd_qr_code),
-                    modifier = Modifier.size(150.dp)
+            if (adminSettings.upiId.isBlank()) {
+                Text(
+                    "Admin UPI is not configured yet. Please contact Admin; do not transfer to an old UPI ID.",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = CrimsonDanger
+                )
+            } else {
+                Text(
+                    "Admin UPI ID: ${adminSettings.upiId}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SkyInfo
+                )
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .size(168.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White)
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AsyncImage(
+                        model = qrUrl,
+                        contentDescription = stringResource(R.string.cd_qr_code),
+                        modifier = Modifier.size(150.dp)
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upiDeepLink))) }
+                    },
+                    border = BorderStroke(1.dp, SkyInfo.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, tint = SkyInfo, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Open UPI App", color = SkyInfo, style = MaterialTheme.typography.labelMedium)
+                }
+                Spacer(Modifier.height(12.dp))
+                FleetTextField(
+                    value = utr,
+                    onValueChange = { if (it.length <= 12) utr = it.filter { ch -> ch.isDigit() } },
+                    label = "Enter Exact 12-Digit UPI UTR No.",
+                    placeholder = "e.g. 412893471923",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.testTag("deposit_utr_input")
                 )
             }
-            Spacer(Modifier.height(8.dp))
-            OutlinedButton(
-                onClick = {
-                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(upiDeepLink))) }
-                },
-                border = BorderStroke(1.dp, SkyInfo.copy(alpha = 0.6f)),
-                shape = RoundedCornerShape(10.dp)
-            ) {
-                Icon(Icons.Default.OpenInNew, contentDescription = null, tint = SkyInfo, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(5.dp))
-                Text("Open UPI App", color = SkyInfo, style = MaterialTheme.typography.labelMedium)
-            }
-            Spacer(Modifier.height(12.dp))
-            FleetTextField(
-                value = utr,
-                onValueChange = { if (it.length <= 12) utr = it.filter { ch -> ch.isDigit() } },
-                label = "Enter Exact 12-Digit UPI UTR No.",
-                placeholder = "e.g. 412893471923",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.testTag("deposit_utr_input")
-            )
         }
     } else {
         Box(
