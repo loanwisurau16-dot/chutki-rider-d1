@@ -283,14 +283,39 @@ CREATE TABLE IF NOT EXISTS store_order_versions (
   store_id TEXT PRIMARY KEY,
   version INTEGER NOT NULL DEFAULT 0
 );
-INSERT OR IGNORE INTO store_order_versions(store_id,version)
-SELECT store_id,COUNT(*) FROM orders GROUP BY store_id;
 
 CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_insert
 AFTER INSERT ON orders
 BEGIN
   INSERT INTO store_order_versions(store_id,version) VALUES(NEW.store_id,1)
   ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_update
+AFTER UPDATE ON orders
+WHEN OLD.store_id = NEW.store_id
+BEGIN
+  INSERT INTO store_order_versions(store_id,version) VALUES(NEW.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_move
+AFTER UPDATE ON orders
+WHEN OLD.store_id <> NEW.store_id
+BEGIN
+  INSERT INTO store_order_versions(store_id,version) VALUES(NEW.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+  INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_delete
+AFTER DELETE ON orders
+BEGIN
+  INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
+;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_update
