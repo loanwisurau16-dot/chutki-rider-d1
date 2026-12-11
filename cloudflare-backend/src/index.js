@@ -6,6 +6,12 @@ import { encryptPickupCode, decryptPickupCode, sha256Hex } from "./pickup-code-c
 import { calculateCheckoutTripEarning } from "./trip-earnings.mjs";
 import { calculatePendingStorePayment, classifyStoreEarningsLedgerStatus } from "./store-earnings-ledger.mjs";
 import { resolveStorePayoutLimits } from "./store-payout-limits.mjs";
+import {
+  getEffectiveStoreOpen,
+  getStoreStatusOverrideExpiry,
+  isStoreIconPreset,
+  parseStoreOperatingHours
+} from "./store-schedule.mjs";
 import { ensureAutomaticCustomerCodRestriction, isCustomerCodRestricted, resolveCustomerSpamScore } from "./customer-cod-restriction.mjs";
 // Paytm initiate, callback checksum validation and server-side status verification
 // are implemented below. Live payments still require merchant credentials.
@@ -1153,6 +1159,27 @@ function response(data, status = 200) {
     headers: responseHeaders
   });
 }
+
+function adminD1ReadFailure(error, fallbackMessage, operation) {
+  const detail = String(error?.message || error || "");
+  if (/exceeded D1's free tier daily row read limit/i.test(detail)) {
+    console.warn("ADMIN_D1_DAILY_READ_LIMIT", { operation });
+    return response({
+      success: false,
+      code: "D1_DAILY_READ_LIMIT",
+      message: "Cloudflare D1 daily row-read quota is exhausted. Stored data is safe. Admin data refresh resumes at 00:00 UTC (05:30 IST)."
+    }, 503);
+  }
+  console.error("ADMIN_D1_READ_FAILED", {
+    operation,
+    error: detail.slice(0, 180)
+  });
+  return response({
+    success: false,
+    code: "ADMIN_D1_READ_FAILED",
+    message: fallbackMessage
+  }, 500);
+}
 async function getAuthUser(request, env) {
   const auth = request.headers.get("Authorization") || "";
 
@@ -1325,6 +1352,27 @@ async function getStoreUnpaidBalancePaise(env, storeId) {
   };
 }
 
+// Match Admin's legacy COD interpretation, while excluding any online payment attempt.
+// Old delivered orders created before payment_method was persisted may have pending + NULL method.
+// They count as COD only when no gateway/payment reference or payments row exists.
+function riderCodOrderPredicateSql(alias = "o") {
+  const table = alias === "orders" ? "orders" : "o";
+  return `(
+    LOWER(COALESCE(${table}.payment_status,''))='cod'
+    OR UPPER(COALESCE(${table}.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+    OR (
+      LOWER(COALESCE(${table}.payment_status,''))='pending'
+      AND NULLIF(TRIM(COALESCE(${table}.payment_method,'')),'') IS NULL
+      AND NULLIF(TRIM(COALESCE(${table}.transaction_id,'')),'') IS NULL
+      AND NULLIF(TRIM(COALESCE(${table}.payment_reference,'')),'') IS NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM payments legacy_payment
+        WHERE legacy_payment.order_id=${table}.id
+      )
+    )
+  )`;
+}
+
 // Allocate a verified Rider COD handover against the oldest delivered COD orders.
 // Partial allocations remain attached to the order; Store revenue becomes payable only
 // after the complete customer-collected amount for that order reaches the company.
@@ -1334,7 +1382,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
     FROM orders o
     WHERE o.rider_id=?
       AND LOWER(o.status)='delivered'
-      AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND ${riderCodOrderPredicateSql("o")}
       AND o.total_paise > COALESCE((
         SELECT SUM(a.amount_paise)
         FROM rider_cod_settlement_allocations a
@@ -1364,7 +1412,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
       FROM orders o
       JOIN rider_cod_settlements s ON s.id=?
       WHERE o.id=? AND o.rider_id=? AND s.rider_id=? AND LOWER(s.status)='verified'
-        AND LOWER(o.status)='delivered' AND (LOWER(COALESCE(o.payment_status,''))='cod' OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+        AND LOWER(o.status)='delivered' AND ${riderCodOrderPredicateSql("o")}
       GROUP BY o.id,s.id
       HAVING MIN(
         MAX(0,o.total_paise-COALESCE((
@@ -1407,7 +1455,7 @@ async function appendCodSettlementAllocationStatements(env, statements, settleme
     WHERE rider_id=?
       AND LOWER(status)='delivered'
       AND LOWER(COALESCE(payment_status,''))<>'refunded'
-      AND (LOWER(COALESCE(payment_status,''))='cod' OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY'))
+      AND ${riderCodOrderPredicateSql("orders")}
       AND total_paise<=COALESCE((
         SELECT SUM(all_alloc.amount_paise)
         FROM rider_cod_settlement_allocations all_alloc
@@ -1432,8 +1480,7 @@ function riderCodRemainingBalanceSql() {
       FROM orders o
       WHERE o.rider_id=? AND LOWER(o.status)='delivered'
         AND (
-          LOWER(COALESCE(o.payment_status,''))='cod'
-          OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+          ${riderCodOrderPredicateSql("o")}
           OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations linked WHERE linked.order_id=o.id)
         )
     ),0)
@@ -2707,7 +2754,7 @@ export default {
           stores[s.id] = {
             storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
             phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
-            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended,
+            locationLink:s.location_link||"",approved:!!s.approved,isOpen:getEffectiveStoreOpen(s,profileSettings),suspended:!!s.suspended,
             storeDiscountPercent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
             storeDiscountMinOrder:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
           };
@@ -2797,6 +2844,99 @@ export default {
       }
     }
 
+    // CUSTOMER ORDERS FAST PATH: small, customer-scoped read model for the live Orders tab.
+    // Keep this separate from bootstrap so frequent status refreshes never reload the full catalog.
+    if (url.pathname === "/api/customer/orders" && request.method === "GET") {
+      const authResult = await getAuthUser(request, env);
+      if (authResult.error) return authResult.error;
+      const roleError = checkRole(authResult.user, ["customer"]);
+      if (roleError) return roleError;
+      const uid = authResult.user.id;
+      try {
+        const result = await env.DB.prepare(`
+          SELECT
+            o.id,o.customer_id,o.store_id,o.rider_id,o.status,
+            o.subtotal_paise,o.delivery_fee_paise,o.total_paise,
+            o.payment_status,o.payment_method,o.created_at,o.updated_at,
+            o.delivery_latitude,o.delivery_longitude,o.transaction_id,
+            o.payment_reference,o.cancelled_by,o.cancel_reason,o.order_notes,
+            u.phone AS customer_phone,
+            profile.value_json AS profile_json,
+            meta.value_json AS order_meta_json,
+            oi.product_id,oi.product_name,oi.quantity,oi.unit_price_paise
+          FROM (
+            SELECT id,customer_id,store_id,rider_id,status,
+              subtotal_paise,delivery_fee_paise,total_paise,payment_status,
+              payment_method,created_at,updated_at,delivery_latitude,
+              delivery_longitude,transaction_id,payment_reference,
+              cancelled_by,cancel_reason,order_notes
+            FROM orders
+            WHERE customer_id=?
+            ORDER BY created_at DESC
+            LIMIT 200
+          ) o
+          JOIN users u ON u.id=o.customer_id AND u.role='customer'
+          LEFT JOIN admin_documents profile
+            ON profile.path='customer/'||o.customer_id||'/profile'
+          LEFT JOIN admin_documents meta
+            ON meta.path='order_meta/'||o.id
+          LEFT JOIN order_items oi ON oi.order_id=o.id
+          ORDER BY o.created_at DESC
+        `).bind(uid).all();
+
+        const orders = {};
+        for (const row of result.results || []) {
+          if (!orders[row.id]) {
+            let profile = {}, meta = {};
+            try { profile = row.profile_json ? JSON.parse(row.profile_json) : {}; } catch {}
+            try { meta = row.order_meta_json ? JSON.parse(row.order_meta_json) : {}; } catch {}
+            orders[row.id] = {
+              orderId:row.id,
+              batchGroupId:meta.batchGroupId || row.id,
+              customerUid:uid,
+              restaurantId:row.store_id,
+              deliveryUid:row.rider_id || null,
+              status:row.status,
+              deliverySlot:row.order_notes || "EXPRESS_15",
+              subtotalAmount:Number(row.subtotal_paise || 0)/100,
+              deliveryCharge:Number(row.delivery_fee_paise || 0)/100,
+              totalAmount:Number(row.total_paise || 0)/100,
+              paymentStatus:row.payment_status,
+              paymentMode:row.payment_method || "",
+              transactionId:row.transaction_id || row.payment_reference || "",
+              items:[],
+              createdAt:Date.parse(row.created_at) || Date.now(),
+              updatedAt:Date.parse(row.updated_at) || Date.now(),
+              customerLat:row.delivery_latitude,
+              customerLng:row.delivery_longitude,
+              address:meta.address || profile.address || "",
+              phone:meta.phone || row.customer_phone || profile.phone || "",
+              locationLink:meta.locationLink || "",
+              deliveryOtp:meta.deliveryOtp || "",
+              riderTip:Number(meta.riderTipPaise || 0)/100,
+              cancelledBy:row.cancelled_by || "",
+              cancelReason:row.cancel_reason || ""
+            };
+          }
+          if (row.product_id) {
+            orders[row.id].items.push({
+              itemId:row.product_id,
+              name:row.product_name,
+              qty:Number(row.quantity || 0),
+              price:Number(row.unit_price_paise || 0)/100
+            });
+          }
+        }
+        return response({success:true,orders,serverTime:Date.now()});
+      } catch (error) {
+        console.error("customer_orders_fast_sync_failed", {
+          customerId:uid,
+          reason:String(error?.message || "unknown_error").slice(0,100)
+        });
+        return response({success:false,message:"Could not refresh your orders. Please retry."},503);
+      }
+    }
+
     // CUSTOMER BOOTSTRAP: authenticated read model from the shared D1 database.
     if (url.pathname === "/api/customer/bootstrap" && request.method === "GET") {
       const authResult = await getAuthUser(request, env);
@@ -2838,7 +2978,7 @@ export default {
           stores[s.id]={
             storeId:s.id,name:s.name,address:s.address||"",lat:s.latitude,lng:s.longitude,
             phone:s.phone||"",cuisine:s.cuisine||"",hours:s.hours||"",imageUrl:s.image_url||"",
-            locationLink:s.location_link||"",approved:!!s.approved,isOpen:!!s.is_open,suspended:!!s.suspended,
+            locationLink:s.location_link||"",approved:!!s.approved,isOpen:getEffectiveStoreOpen(s,profileSettings),suspended:!!s.suspended,
             storeDiscountPercent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
             storeDiscountMinOrder:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
           };
@@ -3008,7 +3148,7 @@ export default {
           const products=[];
           for(const [key,qty] of qtyByProduct) {
             const [storeId,productId]=key.split("::");
-            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,CASE WHEN s.approved=1 OR lower(s.status) IN ('active','approved') THEN 1 ELSE 0 END AS store_approved,s.suspended AS store_suspended,s.status AS store_status FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
+            const p=await env.DB.prepare("SELECT p.id,p.store_id,p.name,p.price_paise,p.stock,p.active,p.available,p.admin_approved,CASE WHEN s.approved=1 OR lower(s.status) IN ('active','approved') THEN 1 ELSE 0 END AS store_approved,s.suspended AS store_suspended,s.status AS store_status,s.hours AS store_hours,s.is_open AS store_is_open,s.name AS store_name FROM products p JOIN stores s ON s.id=p.store_id WHERE p.id=? AND p.store_id=?").bind(productId,storeId).first();
             if(!p||!p.active||!p.available||!p.admin_approved||!p.store_approved||p.store_suspended||!["approved","active"].includes(String(p.store_status||"").toLowerCase())) return response({success:false,message:"A cart product or store is no longer available. Refresh your cart."},409);
             if(Number(p.stock)<qty) return response({success:false,message:p.name+" is out of stock or has insufficient quantity"},409);
             products.push({...p,qty});
@@ -3029,6 +3169,21 @@ export default {
           let totalStoreDiscountPaise = 0;
           for (const group of groups.values()) {
             const profileSettings = checkoutStoreSettings[group.storeId] || {};
+            const firstStoreProduct = group.items[0];
+            const scheduleStore = {
+              hours:firstStoreProduct?.store_hours || "",
+              is_open:firstStoreProduct?.store_is_open,
+              approved:firstStoreProduct?.store_approved,
+              suspended:firstStoreProduct?.store_suspended,
+              status:firstStoreProduct?.store_status
+            };
+            if (!getEffectiveStoreOpen(scheduleStore, profileSettings, Date.now())) {
+              return response({
+                success:false,
+                code:"STORE_CLOSED",
+                message:(firstStoreProduct?.store_name || "This Store") + " is currently closed. Check its opening hours."
+              },409);
+            }
             const percent = Math.max(0, Math.min(80, Number(profileSettings.storeDiscountPercent) || 0));
             const minimumPaise = Math.round(Math.max(0, Math.min(10000, Number(profileSettings.storeDiscountMinOrder) || 0)) * 100);
             group.storeDiscount = calculateStoreDiscountPaise(group.subtotal,percent,minimumPaise);
@@ -3845,10 +4000,7 @@ if (
       count: (result.results || []).length
     });
   } catch (error) {
-    return response({
-      success: false,
-      message: "Could not fetch rider earnings"
-    }, 500);
+    return adminD1ReadFailure(error, "Could not fetch rider earnings", "rider-earnings");
   }
 }
 // ADMIN: CREATE STORE OWNER
@@ -4057,10 +4209,18 @@ if (url.pathname === "/api/store/profile" && request.method === "GET") {
       .bind("store/" + store.id + "/profile_settings").first();
     let profileSettings = {};
     try { profileSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const effectiveOpen = getEffectiveStoreOpen(store, profileSettings, Date.now());
+    const effectiveOpenInt = effectiveOpen ? 1 : 0;
+    if (Number(store.is_open || 0) !== effectiveOpenInt) {
+      await env.DB.prepare("UPDATE stores SET is_open=?,updated_at=? WHERE id=? AND owner_id=?")
+        .bind(effectiveOpenInt,new Date().toISOString(),store.id,authResult.user.id).run();
+      store.is_open = effectiveOpenInt;
+    }
     return response({
       success: true,
       store: {
         ...store,
+        is_open:effectiveOpenInt,
         store_discount_percent:Math.max(0,Math.min(80,Number(profileSettings.storeDiscountPercent)||0)),
         store_discount_min_order:Math.max(0,Math.min(10000,Number(profileSettings.storeDiscountMinOrder)||0))
       }
@@ -4093,6 +4253,15 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const hours = String(body.hours || "").trim().slice(0, 200);
     const imageUrl = String(body.image_url || "").trim().slice(0, 1000);
     const locationLink = String(body.location_link || "").trim().slice(0, 1000);
+    if (!parseStoreOperatingHours(hours)) {
+      return response({success:false,message:"Set a valid opening and closing time. They must be different times."},400);
+    }
+    if (imageUrl.startsWith("preset:") && !isStoreIconPreset(imageUrl)) {
+      return response({success:false,message:"Select one of the four built-in Store icons."},400);
+    }
+    if (imageUrl && !imageUrl.startsWith("preset:") && !/^https:\/\//i.test(imageUrl)) {
+      return response({success:false,message:"Store image must use HTTPS."},400);
+    }
 
     if (!name || !address || name.length > 150 || address.length > 500) {
       return response({ success: false, message: "Valid store name and address required" }, 400);
@@ -4102,7 +4271,7 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     }
 
     const existingStore = await env.DB.prepare(
-      "SELECT id,latitude,longitude FROM stores WHERE owner_id=? LIMIT 1"
+      "SELECT id,latitude,longitude,status,approved,suspended,is_open FROM stores WHERE owner_id=? LIMIT 1"
     ).bind(authResult.user.id).first();
     if (!existingStore) return response({success:false,message:"Store profile not found"},404);
     const hasLatitude = Object.prototype.hasOwnProperty.call(body,"latitude") && body.latitude != null && body.latitude !== "";
@@ -4137,18 +4306,27 @@ if (url.pathname === "/api/store/profile" && request.method === "PUT") {
     const nextSettings = {
       ...previousSettings,
       storeDiscountPercent,
-      storeDiscountMinOrder
+      storeDiscountMinOrder,
+      manualStoreStatusOverride:null,
+      manualStoreStatusOverrideUntil:null
     };
+    const scheduledOpen = getEffectiveStoreOpen({
+      hours,
+      is_open:existingStore.is_open,
+      status:existingStore.status,
+      approved:existingStore.approved,
+      suspended:existingStore.suspended
+    }, {}, Date.now()) ? 1 : 0;
     await env.DB.batch([
       env.DB.prepare(`
         UPDATE stores
         SET name = ?, address = ?, latitude = ?, longitude = ?, phone = ?,
             cuisine = ?, upi_id = ?, hours = ?, image_url = ?, location_link = ?,
-            updated_at = ?
+            is_open = ?, updated_at = ?
         WHERE owner_id = ?
       `).bind(
         name, address, latitude, longitude, phone || null, cuisine, upiId,
-        hours, imageUrl, locationLink, now, authResult.user.id
+        hours, imageUrl, locationLink, scheduledOpen, now, authResult.user.id
       ),
       env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
         .bind(settingsPath,JSON.stringify(nextSettings),authResult.user.id,now,now)
@@ -4554,13 +4732,29 @@ if (url.pathname === "/api/store/open-status" && request.method === "POST") {
   try {
     const body = await request.json();
     const isOpen = body.is_open === true || body.is_open === 1;
-    const store = await env.DB.prepare("SELECT id, status, approved, suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
+    const store = await env.DB.prepare("SELECT id, status, approved, suspended, hours FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) {
       return response({ success: false, message: "Store must be approved and active before opening" }, 403);
     }
-    await env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?").bind(isOpen ? 1 : 0, new Date().toISOString(), store.id, authResult.user.id).run();
-    return response({ success: true, is_open: isOpen });
+    const now = new Date().toISOString();
+    const settingsPath = "store/" + store.id + "/profile_settings";
+    const settingsRow = await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(settingsPath).first();
+    let previousSettings = {};
+    try { previousSettings = settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+    const overrideUntil = getStoreStatusOverrideExpiry(store.hours, isOpen, Date.now());
+    const nextSettings = {
+      ...previousSettings,
+      manualStoreStatusOverride:overrideUntil ? (isOpen ? "OPEN" : "CLOSED") : null,
+      manualStoreStatusOverrideUntil:overrideUntil
+    };
+    await env.DB.batch([
+      env.DB.prepare("UPDATE stores SET is_open = ?, updated_at = ? WHERE id = ? AND owner_id = ?")
+        .bind(isOpen ? 1 : 0, now, store.id, authResult.user.id),
+      env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+        .bind(settingsPath,JSON.stringify(nextSettings),authResult.user.id,now,now)
+    ]);
+    return response({ success: true, is_open: isOpen, manual_override_until:overrideUntil });
   } catch {
     return response({ success: false, message: "Could not update store availability" }, 500);
   }
@@ -5358,9 +5552,8 @@ if (
       }, 404);
     }
 
-    // Cheap change token: every INSERT/UPDATE/DELETE on this Store's orders
-    // increments a row maintained by D1 triggers. Keep the 2-second client
-    // cadence while avoiding repeated full order + item reads on unchanged polls.
+    // Cheap change token: each order INSERT/UPDATE/DELETE increments a per-Store
+    // version row. The fast two-second poll returns early when no order changed.
     const versionRow = await env.DB.prepare(
       "SELECT version FROM store_order_versions WHERE store_id=? LIMIT 1"
     ).bind(store.id).first();
@@ -6468,7 +6661,7 @@ if (
           .bind(crypto.randomUUID(), authResult.user.id, authResult.user.email || "", "RIDER_SOS_" + action.toUpperCase(), "rider_sos", id, JSON.stringify({ status, action }), now).run();
         return response({ success: true, status, action, message: action === "false_alarm" ? "SOS marked as false alarm" : `SOS marked ${status}` });
       } catch (error) {
-        return response({ success: false, message: "Could not review SOS event" }, 500);
+        return adminD1ReadFailure(error, "Could not review SOS event", "rider-sos");
       }
     }
 
@@ -6735,7 +6928,10 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
             o.rider_id, ru.name AS rider_name, o.status,
             o.subtotal_paise, o.discount_paise, o.delivery_fee_paise, o.total_paise,
             o.customer_address, o.customer_phone AS order_customer_phone,
-            o.payment_status, o.payment_method, o.transaction_id, o.payment_reference, o.created_at, o.updated_at,
+            o.payment_status, o.payment_method, o.transaction_id, o.payment_reference,
+            CASE WHEN EXISTS(SELECT 1 FROM payments pay WHERE pay.order_id=o.id) THEN 1 ELSE 0 END AS has_payment_record,
+            CASE WHEN EXISTS(SELECT 1 FROM rider_cod_settlement_allocations cod_alloc WHERE cod_alloc.order_id=o.id) THEN 1 ELSE 0 END AS has_cod_settlement_allocation,
+            o.created_at, o.updated_at,
             o.delivery_latitude, o.delivery_longitude, o.rider_latitude, o.rider_longitude,
             o.order_notes, o.order_notes_updated_at, o.order_notes_updated_by,
             o.emergency_alert, o.bill_printed, o.bill_printed_at
@@ -6788,7 +6984,7 @@ if (url.pathname === "/api/admin/orders/location" && request.method === "POST") 
 
         return response({ success: true, count: orders.length, orders });
       } catch (error) {
-        return response({ success: false, message: "Could not fetch admin orders" }, 500);
+        return adminD1ReadFailure(error, "Could not fetch admin orders", "admin-orders");
       }
     }
 
@@ -6978,7 +7174,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
     });
   } catch (error) {
     console.warn("ADMIN_FINANCIAL_SUMMARY_FAILED",String(error?.message||error).slice(0,180));
-    return response({success:false,message:"Could not calculate full-ledger financial summary"},500);
+    return adminD1ReadFailure(error, "Could not calculate full-ledger financial summary", "financial-summary");
   }
 }
 
@@ -7243,8 +7439,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
             COALESCE((SELECT SUM(o.total_paise) FROM orders o
               WHERE o.rider_id=u.id AND LOWER(o.status)='delivered'
                 AND (
-                LOWER(COALESCE(o.payment_status,''))='cod'
-                OR UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                ${riderCodOrderPredicateSql("o")}
                 OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations ca WHERE ca.order_id=o.id)
               )),0) AS cod_collected_paise,
             COALESCE((SELECT SUM(c.amount_paise) FROM rider_cod_settlements c
@@ -7262,7 +7457,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         `).all();
         return response({ success: true, count: (result.results || []).length, riders: result.results || [] });
       } catch (error) {
-        return response({ success: false, message: "Could not fetch riders" }, 500);
+        return adminD1ReadFailure(error, "Could not fetch riders", "admin-riders");
       }
     }
 
@@ -7347,7 +7542,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         }
         return response({ success: true, riderId, status: nextStatus, reviewedAt: now });
       } catch (error) {
-        return response({ success: false, message: "Could not process Rider KYC review" }, 500);
+        return adminD1ReadFailure(error, "Could not process Rider KYC review", "rider-kyc");
       }
     }
 
@@ -7367,7 +7562,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
         `).all();
         return response({ success: true, logs: result.results || [] });
       } catch (error) {
-        return response({ success: false, message: "Could not load Rider security events" }, 500);
+        return adminD1ReadFailure(error, "Could not load Rider security events", "rider-security-logs");
       }
     }
 
@@ -7418,8 +7613,7 @@ if (url.pathname === "/api/admin/financial-summary" && request.method === "GET")
               COALESCE((SELECT SUM(total_paise) FROM orders
                 WHERE rider_id=? AND LOWER(status)='delivered'
                   AND (
-                    LOWER(COALESCE(payment_status,''))='cod'
-                    OR UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')
+                    ${riderCodOrderPredicateSql("orders")}
                     OR EXISTS(SELECT 1 FROM rider_cod_settlement_allocations ca WHERE ca.order_id=orders.id)
                   )),0) AS cod_collected_paise,
               COALESCE((SELECT SUM(amount_paise) FROM rider_cod_settlements
@@ -8545,7 +8739,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           if(!pid||!["rider","store"].includes(kind)||!["PAID","REJECTED","PENDING"].includes(status)||!["UPI","CASH","BANK"].includes(mode)) return response({success:false,message:"Invalid payout update"},400);
           const paymentNote=note(b.adminNote)||(status==="PAID"?"Paid via "+mode:"");
           const paymentReference=note(b.reference);
-          if(status==="PAID" && mode==="UPI" && !/^\\d{12}$/.test(paymentReference)) {
+          if(status==="PAID" && mode==="UPI" && !/^\d{12}$/.test(paymentReference)) {
             return response({success:false,message:"A valid 12-digit UPI reference is required before marking a payout paid"},400);
           }
           if(status==="PAID" && paymentReference) {
@@ -8682,7 +8876,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
                   AND ? <= ${riderCodRemainingBalanceSql()}
               `).bind(
                 rid,riderId,amount,ref,"Admin recorded settlement",note(b.adminNote),
-                actor.email||actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
+                actor.id,now,now,now,riderId,riderId,amount,riderId,riderId,riderId
               ),
               env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_SETTLEMENT_GUARD',NULL,NULL,NULL WHERE changes()!=1"),
               env.DB.prepare("UPDATE rider_profiles SET cod_review_flagged=CASE WHEN ?=1 THEN 0 ELSE cod_review_flagged END,cod_assignment_restricted=CASE WHEN ?=1 THEN 0 ELSE cod_assignment_restricted END,cod_restriction_reason=CASE WHEN ?=1 THEN '' ELSE cod_restriction_reason END,cod_settlement_verified_at=CASE WHEN ?=1 THEN ? ELSE cod_settlement_verified_at END,cod_auto_cleared_at=CASE WHEN ?=1 THEN ? ELSE cod_auto_cleared_at END,updated_at=? WHERE rider_id=?").bind(b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,b.clearRestriction?1:0,now,b.clearRestriction?1:0,now,now,riderId),
@@ -8716,7 +8910,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
           }
           const statements=[
             env.DB.prepare("UPDATE rider_cod_settlements SET status=?,admin_note=?,verified_by=?,verified_at=CASE WHEN ?='verified' THEN ? ELSE verified_at END,updated_at=? WHERE id=? AND status='pending'")
-              .bind(dbStatus,note(b.adminNote),actor.email||actor.id,dbStatus,now,now,sid),
+              .bind(dbStatus,note(b.adminNote),actor.id,dbStatus,now,now,sid),
             env.DB.prepare("INSERT INTO payments(id,order_id,gateway,amount_paise) SELECT 'ADMIN_COD_REVIEW_GUARD',NULL,NULL,NULL WHERE changes()!=1")
           ];
           if(dbStatus==="verified") {
@@ -9147,6 +9341,24 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
             LIMIT 100
           `).all()
         ]);
+        const storeProfileSettingsQ = await env.DB.prepare(
+          "SELECT path,value_json FROM admin_documents WHERE path LIKE 'store/%/profile_settings' ORDER BY updated_at DESC LIMIT 500"
+        ).all();
+        const adminStoreProfileSettings = {};
+        for (const row of storeProfileSettingsQ.results || []) {
+          try {
+            const storeId = String(row.path || "").split("/")[1];
+            if (storeId) adminStoreProfileSettings[storeId] = JSON.parse(row.value_json || "{}");
+          } catch {}
+        }
+        const adminStores = (stores.results || []).map(store => ({
+          ...store,
+          is_open: getEffectiveStoreOpen(
+            store,
+            adminStoreProfileSettings[store.id] || {},
+            Date.now()
+          ) ? 1 : 0
+        }));
         const walletMeta = {};
         for (const row of walletMetaRows.results||[]) { try { walletMeta[row.path.split("/").pop()] = JSON.parse(row.value_json); } catch {} }
         const adminCustomers = (customers.results||[]).map(row => {
@@ -9181,14 +9393,14 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         }
         return response({
           success:true,
-          stores:stores.results||[], products:products.results||[], customers:adminCustomers,
+          stores:adminStores, products:products.results||[], customers:adminCustomers,
           settlements:settlements.results||[], storePayouts:storePayouts.results||[],
           riderPayouts:riderPayouts.results||[], walletRequests:customerWalletRequests,
           unreconciledRiderEarnings:unreconciledRiderEarnings.results||[],
           feedbacks:[...(feedbacks.results||[]),...customerFeedbacks,...storeFeedbacks], refundRequests
         });
       } catch (error) {
-        return response({success:false,message:"Could not load Admin dashboard data from D1"},500);
+        return adminD1ReadFailure(error, "Could not load Admin dashboard data from D1", "dashboard-data");
       }
     }
 
@@ -9248,7 +9460,7 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         await env.DB.prepare("INSERT INTO admin_audit_logs(id,actor_id,actor_email,action,target_type,target_id,details_json) VALUES(?,?,?,?,?,?,?)").bind(crypto.randomUUID(),authResult.user.id,authResult.user.email||"","ADMIN_DOCUMENT_DELETE","document",path,JSON.stringify({path})).run();
         return response({success:true,path});
       } catch (error) {
-        return response({success:false,message:"Admin document operation failed"},500);
+        return adminD1ReadFailure(error, "Admin document operation failed", "admin-documents");
       }
     }
 
