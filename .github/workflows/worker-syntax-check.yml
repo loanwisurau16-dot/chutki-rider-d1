@@ -66,6 +66,8 @@ jobs:
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
       - name: Store product create idempotency regression tests
         run: node --test cloudflare-backend/tests/store-product-create-idempotency.test.mjs
+      - name: Rider Admin UPI sync regression tests
+        run: node --test cloudflare-backend/tests/rider-admin-upi-sync.test.mjs
       - name: Gateway attempt idempotency and partial checkout guard tests
         run: node --test cloudflare-backend/tests/payment-attempt-idempotency.test.mjs
       - name: Verify active gateway attempt unique index migration
