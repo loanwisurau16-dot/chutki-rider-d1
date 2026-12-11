@@ -41,21 +41,3 @@ BEGIN
   INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
   ON CONFLICT(store_id) DO UPDATE SET version=version+1;
 END;
-;
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_update
-AFTER UPDATE ON orders
-BEGIN
-  INSERT INTO store_order_versions(store_id,version) VALUES(NEW.store_id,1)
-  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
-  INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
-  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
-END;
-
-CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_delete
-AFTER DELETE ON orders
-BEGIN
-  INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
-  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
-END;
