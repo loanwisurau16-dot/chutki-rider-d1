@@ -33,3 +33,17 @@ test("Admin order response exposes the shared checkout group and active Store-or
   assert.ok(admin.includes("o.batch_group_id"), "Admin D1 query must select batch_group_id");
   assert.ok(admin.includes(groupCountSql), "Admin response must include active child-order count");
 });
+
+test("Store and Admin order polling return cursor deltas and explicit removals", () => {
+  const store = route('url.pathname === "/api/store/orders"', "// STORE: MARK ORDER READY FOR PICKUP");
+  const admin = route('url.pathname === "/api/admin/orders"', "// ADMIN: FULL-LEDGER FINANCIAL SUMMARY");
+  for (const [name, body] of [["Store", store], ["Admin", admin]]) {
+    assert.ok(body.includes("order_change_events"), name + " must read the indexed order-change event stream");
+    assert.ok(body.includes("is_delta:true"), name + " must distinguish delta payloads from full snapshots");
+    assert.ok(body.includes("removed_order_ids"), name + " must report deleted or moved-away orders");
+    assert.ok(body.includes("not_modified:true"), name + " must return early when the cursor has no changes");
+    assert.ok(body.includes("cursor:nextCursor"), name + " must advance only to the last returned event");
+  }
+  assert.ok(store.includes("WHERE scope=? AND id>?"), "Store delta must be scoped to the authenticated Store");
+  assert.ok(admin.includes("scope='__admin__' AND id>?"), "Admin delta must use its protected global scope");
+});
