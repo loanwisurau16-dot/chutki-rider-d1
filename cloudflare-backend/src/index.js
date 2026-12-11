@@ -5358,6 +5358,27 @@ if (
       }, 404);
     }
 
+    // Cheap change token: every INSERT/UPDATE/DELETE on this Store's orders
+    // increments a row maintained by D1 triggers. Keep the 2-second client
+    // cadence while avoiding repeated full order + item reads on unchanged polls.
+    const versionRow = await env.DB.prepare(
+      "SELECT version FROM store_order_versions WHERE store_id=? LIMIT 1"
+    ).bind(store.id).first();
+    const orderVersion = Number(versionRow?.version || 0);
+    const sinceParam = url.searchParams.get("since");
+    if (sinceParam !== null && sinceParam !== "") {
+      const sinceVersion = Number(sinceParam);
+      if (Number.isSafeInteger(sinceVersion) && sinceVersion === orderVersion) {
+        return response({
+          success: true,
+          not_modified: true,
+          version: orderVersion,
+          count: 0,
+          orders: []
+        });
+      }
+    }
+
     const result = await env.DB.prepare(`
       SELECT
         o.id,
@@ -5454,6 +5475,8 @@ if (
 
     return response({
       success: true,
+      not_modified: false,
+      version: orderVersion,
       count: orders.length,
       orders
     });
