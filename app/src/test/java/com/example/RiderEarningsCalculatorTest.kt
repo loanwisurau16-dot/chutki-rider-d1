@@ -45,7 +45,7 @@ class RiderEarningsCalculatorTest {
             deliveryCharge = 25.0
         )
 
-        val settingsAt10 = AdminSettings(riderPerKmRate = 10.0)
+        val settingsAt10 = AdminSettings(riderBaseFee = 20.0, riderMinTripEarning = 20.0, riderPerKmRate = 10.0)
         val breakdown10 = RiderEarningsCalculator.calculateOrderEarning(order, gossaigaonStore, settingsAt10)
         assertTrue(breakdown10.isDistanceBased)
         assertFalse(breakdown10.isLocked)
@@ -57,7 +57,7 @@ class RiderEarningsCalculatorTest {
         assertEquals(20.0 + startedExtraKm * 10.0, breakdown10.totalEarning, 0.001)
 
         // Admin increases per-km rate from ₹10 to ₹15 -> earning updates immediately
-        val settingsAt15 = AdminSettings(riderPerKmRate = 15.0)
+        val settingsAt15 = AdminSettings(riderBaseFee = 20.0, riderMinTripEarning = 20.0, riderPerKmRate = 15.0)
         val breakdown15 = RiderEarningsCalculator.calculateOrderEarning(order, gossaigaonStore, settingsAt15)
         assertTrue(breakdown15.isDistanceBased)
         assertEquals(20.0 + startedExtraKm * 15.0, breakdown15.totalEarning, 0.001)
@@ -72,7 +72,7 @@ class RiderEarningsCalculatorTest {
             customerLat = 26.4530,
             customerLng = 89.9723
         )
-        val settings = AdminSettings(riderPerKmRate = 12.0)
+        val settings = AdminSettings(riderBaseFee = 20.0, riderMinTripEarning = 20.0, riderPerKmRate = 12.0)
         val breakdown = RiderEarningsCalculator.calculateOrderEarning(order, gossaigaonStore, settings)
         assertEquals(4.5, breakdown.distanceKm!!, 0.001)
         assertEquals(56.0, breakdown.totalEarning, 0.001)
@@ -234,12 +234,35 @@ class RiderEarningsCalculatorTest {
     }
 
     @Test
+    fun `production earning policy is fixed 12 through 2km then 4 per started extra km`() {
+        val settings = AdminSettings()
+        val expected = listOf(
+            1.0 to 12.0,
+            1.9 to 12.0,
+            2.0 to 12.0,
+            2.001 to 16.0,
+            3.0 to 16.0,
+            3.001 to 20.0,
+            4.0 to 20.0,
+            4.001 to 24.0
+        )
+        expected.forEachIndexed { index, (distance, earning) ->
+            val result = RiderEarningsCalculator.calculateOrderEarning(
+                OrderRecord(orderId = "policy-$index", distanceKm = distance),
+                null,
+                settings
+            )
+            assertEquals("distance=$distance", earning, result.totalEarning, 0.001)
+        }
+    }
+
+    @Test
     fun `rider estimate follows Worker started-kilometre minimum-pay formula`() {
         val settings = AdminSettings(
-            riderBaseFee = 20.0,
-            riderMinTripEarning = 20.0,
+            riderBaseFee = 12.0,
+            riderMinTripEarning = 12.0,
             riderBaseDistanceKm = 2.0,
-            riderPerKmRate = 6.0
+            riderPerKmRate = 4.0
         )
         val included = RiderEarningsCalculator.calculateOrderEarning(
             OrderRecord(orderId = "included", distanceKm = 2.0), null, settings
@@ -251,9 +274,9 @@ class RiderEarningsCalculatorTest {
             OrderRecord(orderId = "four", distanceKm = 4.0), null, settings
         )
 
-        assertEquals(20.0, included.totalEarning, 0.001)
-        assertEquals(26.0, justOver.totalEarning, 0.001)
-        assertEquals(32.0, fourKm.totalEarning, 0.001)
+        assertEquals(12.0, included.totalEarning, 0.001)
+        assertEquals(16.0, justOver.totalEarning, 0.001)
+        assertEquals(20.0, fourKm.totalEarning, 0.001)
     }
 
 }
