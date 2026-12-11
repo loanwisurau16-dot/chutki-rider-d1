@@ -304,6 +304,12 @@ CREATE INDEX IF NOT EXISTS idx_orders_store_created_desc ON orders(store_id, cre
 CREATE INDEX IF NOT EXISTS idx_orders_effective_group_status ON orders(COALESCE(NULLIF(batch_group_id,''),id),LOWER(status));
 CREATE INDEX IF NOT EXISTS idx_orders_rider_created_desc ON orders(rider_id, created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_orders_rider_delivered_cod
+ON orders(rider_id,id,total_paise,payment_status,payment_method,transaction_id,payment_reference)
+WHERE LOWER(status)='delivered';
+
+
+
 
 -- Change token for cheap Store order polling.
 CREATE TABLE IF NOT EXISTS store_order_versions (
