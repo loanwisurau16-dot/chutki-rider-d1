@@ -1137,7 +1137,11 @@ private fun parseOrders(raw: Any): Map<String, OrderRecord> {
                 val itObj = itemsArr.optJSONObject(i) ?: continue
                 itemsList.add(
                     OrderItem(
-                        name = itObj.optString("name").ifBlank { "Item" },
+                        name = itObj.optString("name").ifBlank {
+                            itObj.optString("product_name").ifBlank {
+                                itObj.optString("productName").ifBlank { "Item" }
+                            }
+                        },
                         qty = itObj.optInt("qty", itObj.optInt("quantity", 1)).coerceAtLeast(1)
                     )
                 )
