@@ -274,4 +274,37 @@ CREATE INDEX IF NOT EXISTS idx_rider_order_location_order_created ON rider_order
 CREATE INDEX IF NOT EXISTS idx_products_store_sellable_name ON products(store_id, active, available, admin_approved, name);
 CREATE INDEX IF NOT EXISTS idx_stores_public_listing ON stores(name) WHERE approved=1 AND suspended=0;
 CREATE INDEX IF NOT EXISTS idx_orders_store_created_desc ON orders(store_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_orders_effective_group_status ON orders(COALESCE(NULLIF(batch_group_id,''),id),LOWER(status));
 CREATE INDEX IF NOT EXISTS idx_orders_rider_created_desc ON orders(rider_id, created_at DESC);
+
+
+-- Change token for cheap Store order polling.
+CREATE TABLE IF NOT EXISTS store_order_versions (
+  store_id TEXT PRIMARY KEY,
+  version INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO store_order_versions(store_id,version)
+SELECT store_id,COUNT(*) FROM orders GROUP BY store_id;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_insert
+AFTER INSERT ON orders
+BEGIN
+  INSERT INTO store_order_versions(store_id,version) VALUES(NEW.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_update
+AFTER UPDATE ON orders
+BEGIN
+  INSERT INTO store_order_versions(store_id,version) VALUES(NEW.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+  INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_delete
+AFTER DELETE ON orders
+BEGIN
+  INSERT INTO store_order_versions(store_id,version) VALUES(OLD.store_id,1)
+  ON CONFLICT(store_id) DO UPDATE SET version=version+1;
+END;
