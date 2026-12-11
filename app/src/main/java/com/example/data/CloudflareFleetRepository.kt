@@ -1089,7 +1089,7 @@ private fun parseAdminSettings(settingsObj: JSONObject?, agreementObj: JSONObjec
         .firstNotNullOfOrNull { k -> settingsObj?.dblOrNull(k)?.takeIf { it >= 0.0 } } ?: 10.0
 
     return AdminSettings(
-        upiId = settingsObj?.strOrNull("upiId") ?: "gossaigaonbazar@apl",
+        upiId = settingsObj?.strOrNull("upiId")?.takeIf { it.isNotBlank() } ?: "",
         riderBaseFee = baseFee,
         distanceEarningsEnabled = settingsObj?.boolOrDefault("distanceEarningsEnabled", true) ?: true,
         riderPerKmRate = perKmRate,
