@@ -314,7 +314,7 @@ private fun PickupVerifyModalContent(
 
     Button(
         onClick = { showQrScanner = true },
-        enabled = !isBusy && (mode != "UPI" || adminSettings.upiId.isNotBlank()),
+        enabled = !isBusy,
         colors = ButtonDefaults.buttonColors(containerColor = SkyInfo, contentColor = Color.Black),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
@@ -1043,7 +1043,7 @@ private fun CodDepositModalContent(
     Spacer(Modifier.height(16.dp))
     Button(
         onClick = { onSubmit(amountStr.toDoubleOrNull() ?: 0.0, mode, utr) },
-        enabled = !isBusy,
+        enabled = !isBusy && (mode != "UPI" || adminSettings.upiId.isNotBlank()),
         colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth().height(50.dp).testTag("submit_cod_deposit_button")
