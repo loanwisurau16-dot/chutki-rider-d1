@@ -110,8 +110,9 @@ test("Admin COD handovers get unique references and cannot exceed the remaining 
     "Admin handover must use the same order-allocation-aware COD balance");
   assert.ok(codBalanceHelper.includes("rider_cod_settlements") && codBalanceHelper.includes("LOWER(status)='pending'"),
     "Pending COD remittances must reserve the outstanding cash balance");
-  assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
-    codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
+  assert.ok(codBalanceHelper.includes('riderCodOrderPredicateSql("o")') &&
+    codPredicate.includes("LOWER(COALESCE(${table}.payment_status,''))='cod'") &&
+    codPredicate.includes("UPPER(COALESCE(${table}.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
     "Admin cash collection must count only explicit COD orders");
   assert.ok(route.includes("ADMIN_COD_SETTLEMENT_GUARD"),
     "Invalid or excessive cash handovers must roll back atomically");
