@@ -67,6 +67,9 @@ CREATE TABLE IF NOT EXISTS orders (   id TEXT PRIMARY KEY,   customer_id TEXT NO
 
 CREATE TABLE IF NOT EXISTS payments (   id TEXT PRIMARY KEY,   order_id TEXT NOT NULL REFERENCES orders(id),   gateway TEXT NOT NULL,   gateway_payment_id TEXT,   amount_paise INTEGER NOT NULL,   status TEXT NOT NULL DEFAULT 'pending',   created_at TEXT DEFAULT CURRENT_TIMESTAMP );
 
+CREATE INDEX IF NOT EXISTS idx_payments_order_id
+  ON payments(order_id);
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_one_active_gateway_attempt
   ON payments(UPPER(gateway),order_id)
   WHERE UPPER(gateway) IN ('PAYTM','FAMGATEWAY')
