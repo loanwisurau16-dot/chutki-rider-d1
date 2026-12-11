@@ -17,6 +17,8 @@ BEGIN
   ON CONFLICT(store_id) DO UPDATE SET version=version+1;
 END;
 
+DROP TRIGGER IF EXISTS trg_orders_store_version_update;
+
 CREATE TRIGGER IF NOT EXISTS trg_orders_store_version_card_update
 AFTER UPDATE ON orders
 WHEN OLD.store_id = NEW.store_id AND (
