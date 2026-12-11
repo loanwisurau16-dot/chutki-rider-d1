@@ -40,8 +40,8 @@ const codPredicate = sliceBetween(
 );
 
 const explicitCodTokens = [
-  "LOWER(COALESCE(payment_status,''))='cod'",
-  "UPPER(COALESCE(payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"
+  "LOWER(COALESCE(${table}.payment_status,''))='cod'",
+  "UPPER(COALESCE(${table}.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"
 ];
 
 test("Admin Rider list counts only explicit COD orders in lifetime cash collection", () => {
@@ -89,7 +89,9 @@ test("Rider COD submission validates amount only against explicit COD orders", (
 
 test("Rider finance sync uses the same explicit COD definition as Admin and settlement validation", () => {
   assert.ok(riderSyncRoute.includes("AS cod_collected_paise"));
-  assert.ok(explicitCodTokens.every(token=>riderSyncRoute.includes(token)));
+  assert.ok(riderSyncRoute.includes('riderCodOrderPredicateSql("orders")'),
+    "Rider finance sync must call the shared explicit COD predicate");
+  assert.ok(explicitCodTokens.every(token=>codPredicate.includes(token)));
   assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
   assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
