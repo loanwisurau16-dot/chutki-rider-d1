@@ -34,6 +34,10 @@ const codBalanceHelper = sliceBetween(
   "function riderCodRemainingBalanceSql()",
   "async function getRiderPaymentLimits"
 );
+const codPredicate = sliceBetween(
+  "function riderCodOrderPredicateSql(",
+  "// Allocate a verified Rider COD handover"
+);
 
 const explicitCodTokens = [
   "LOWER(COALESCE(payment_status,''))='cod'",
@@ -46,8 +50,7 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
     "AS cod_settled_paise",
     "AS cod_pending_paise",
     "LOWER(o.status)='delivered'",
-    "LOWER(COALESCE(o.payment_status,''))='cod'",
-    "UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')",
+    'riderCodOrderPredicateSql("o")',
     "LOWER(c.status) IN ('verified','approved')",
     "LOWER(c.status)='pending'"
   ]) assert.ok(adminRoute.includes(token), "Missing authoritative COD aggregate: " + token);
@@ -56,6 +59,9 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
   assert.ok(!adminRoute.includes("LIMIT 100"), "Lifetime COD aggregate must not be capped to latest order page");
   assert.ok(adminRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=o.id"),
     "Admin lifetime COD collection must retain fully settled COD orders");
+  assert.ok(codPredicate.includes("LOWER(COALESCE(${table}.payment_status,''))='cod'") &&
+    codPredicate.includes("UPPER(COALESCE(${table}.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
+    "The shared COD predicate must reject non-COD payment methods");
 });
 
 test("Rider COD submission validates amount only against explicit COD orders", () => {
@@ -63,9 +69,10 @@ test("Rider COD submission validates amount only against explicit COD orders", (
   assert.ok(riderCodRoute.includes("riderCodRemainingBalanceSql()"),
     "Rider COD remittance limit must use the shared allocation-aware balance");
   assert.ok(codBalanceHelper.length > 0);
-  assert.ok(codBalanceHelper.includes("LOWER(COALESCE(o.payment_status,''))='cod'") &&
-    codBalanceHelper.includes("UPPER(COALESCE(o.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
-    "The shared COD balance must identify COD orders explicitly");
+  assert.ok(codBalanceHelper.includes('riderCodOrderPredicateSql("o")') &&
+    codPredicate.includes("LOWER(COALESCE(${table}.payment_status,''))='cod'") &&
+    codPredicate.includes("UPPER(COALESCE(${table}.payment_method,'')) IN ('COD','CASH','CASH_ON_DELIVERY')"),
+    "The shared COD balance must use the explicit COD-only predicate");
   assert.ok(codBalanceHelper.includes("rider_cod_settlement_allocations"));
   assert.ok(codBalanceHelper.includes("settled.status"));
   assert.ok(codBalanceHelper.includes("linked.order_id=o.id"),
