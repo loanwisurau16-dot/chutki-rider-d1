@@ -48,9 +48,10 @@ test("Paid Store payout references have a case-insensitive unique database guard
 test("Admin Store payout projection includes the current Store phone and receiving UPI ID",()=>{
   const dashboardStart=worker.indexOf('if (url.pathname === "/api/admin/dashboard-data"');
   const queryStart=worker.indexOf('SELECT sp.id,sp.store_id,s.name AS store_name',dashboardStart);
-  const queryEnd=worker.indexOf('".all()',queryStart);
-  assert.ok(dashboardStart>=0&&queryStart>dashboardStart&&queryEnd>queryStart,"Admin dashboard Store payout query is missing");
-  const query=worker.slice(queryStart,queryEnd);
+  assert.ok(dashboardStart>=0&&queryStart>dashboardStart,"Admin dashboard Store payout query is missing");
+  // Stop at a fixed-size SQL window instead of matching the closing quote/
+  // parenthesis shape, which can vary between prepare("...").all() and templates.
+  const query=worker.slice(queryStart,queryStart+900);
   assert.ok(query.includes("s.phone AS store_phone"),"Admin payout query must include the Store phone");
   assert.ok(query.includes("s.upi_id AS store_upi_id"),"Admin payout query must include the current Store UPI ID");
 });
