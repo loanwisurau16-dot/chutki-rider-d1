@@ -57,6 +57,8 @@ test("Admin Rider list counts only explicit COD orders in lifetime cash collecti
   assert.ok(!adminRoute.includes("NOT IN ('UPI','WALLET')"),
     "Unknown/null payment methods must not be counted as COD");
   assert.ok(!adminRoute.includes("LIMIT 100"), "Lifetime COD aggregate must not be capped to latest order page");
+  assert.ok(adminRoute.includes("INDEXED BY idx_orders_rider_delivered_cod"),
+    "Admin lifetime COD summary should scan only delivered Rider orders");
   assert.ok(adminRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=o.id"),
     "Admin lifetime COD collection must retain fully settled COD orders");
   assert.ok(codPredicate.includes("LOWER(COALESCE(${table}.payment_status,''))='cod'") &&
@@ -95,6 +97,8 @@ test("Rider finance sync uses the same explicit COD definition as Admin and sett
   assert.ok(!riderSyncRoute.includes("NOT IN ('UPI','WALLET')"));
   assert.ok(riderSyncRoute.includes("AS cod_deposited_paise"));
   assert.ok(riderSyncRoute.includes("AS cod_pending_paise"));
+  assert.ok(riderSyncRoute.includes("INDEXED BY idx_orders_rider_delivered_cod"),
+    "Rider financial sync should use the delivered-only COD covering index");
   assert.ok(riderSyncRoute.includes("rider_cod_settlement_allocations ca WHERE ca.order_id=orders.id"),
     "Lifetime Rider COD collection must retain COD orders after payment_status becomes paid");
 });
