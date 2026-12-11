@@ -47,3 +47,13 @@ test("Store and Admin order polling return cursor deltas and explicit removals",
   assert.ok(store.includes("WHERE scope=? AND id>?"), "Store delta must be scoped to the authenticated Store");
   assert.ok(admin.includes("scope='__admin__' AND id>?"), "Admin delta must use its protected global scope");
 });
+
+test("Incremental order reads stay below D1's 100 bound-parameter cap for 200-event batches", () => {
+  const store = route('url.pathname === "/api/store/orders"', "// STORE: MARK ORDER READY FOR PICKUP");
+  const admin = route('url.pathname === "/api/admin/orders"', "// ADMIN: FULL-LEDGER FINANCIAL SUMMARY");
+  assert.ok(store.includes("o.id IN (SELECT value FROM json_each(?))"), "Store delta must bind changed IDs as one JSON parameter");
+  assert.ok(admin.includes("o.id IN (SELECT value FROM json_each(?))"), "Admin delta must bind changed IDs as one JSON parameter");
+  assert.ok(admin.includes("path IN (SELECT value FROM json_each(?))"), "Admin payment-proof lookup must use one JSON parameter");
+  assert.ok(admin.includes("order_id IN (SELECT value FROM json_each(?))"), "Admin order-item lookup must use one JSON parameter");
+  assert.ok(store.includes("JSON.stringify(changedIds)") && admin.includes("JSON.stringify(changedIds)"), "Order ID arrays must be JSON-encoded before binding");
+});
