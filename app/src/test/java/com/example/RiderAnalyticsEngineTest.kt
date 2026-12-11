@@ -66,8 +66,8 @@ class RiderAnalyticsEngineTest {
         )
 
         val trips = listOf(
-            makeTrip("t1", "DELIVERED", 3.0, now - 3_600_000L), // ₹30
-            makeTrip("t2", "DELIVERED", 5.0, now - 1_800_000L), // ₹50
+            makeTrip("t1", "DELIVERED", 3.0, now - 3_600_000L), // ₹22
+            makeTrip("t2", "DELIVERED", 5.0, now - 1_800_000L), // ₹42
             makeTrip("t3", "CANCELLED", 4.0, now - 900_000L)    // ignored in earnings/distance
         )
 
@@ -78,8 +78,8 @@ class RiderAnalyticsEngineTest {
         )
 
         assertEquals(8.0, summary.totalDistanceKm, 0.01)
-        assertEquals(10.0, summary.avgEarningPerKm, 0.01)
-        assertEquals(40.0, summary.avgEarningPerDelivery, 0.01)
+        assertEquals(8.0, summary.avgEarningPerKm, 0.01)
+        assertEquals(32.0, summary.avgEarningPerDelivery, 0.01)
         assertEquals(2, summary.deliveredCount)
         assertEquals(3, summary.totalCompletedCount)
         assertEquals(67, summary.completionRatePercent)
@@ -99,13 +99,13 @@ class RiderAnalyticsEngineTest {
         }
         val nowMs = cal.timeInMillis
         val dayMs = 24L * 3600L * 1000L
-        val settings = AdminSettings(riderPerKmRate = 12.0)
+        val settings = AdminSettings()
 
         val trips = listOf(
-            makeTrip("today1", "DELIVERED", 2.0, nowMs - 1_000_000L),          // ₹20 today
-            makeTrip("today2", "DELIVERED", 3.0, nowMs - 500_000L),            // ₹32 today
+            makeTrip("today1", "DELIVERED", 2.0, nowMs - 1_000_000L),          // ₹12 today
+            makeTrip("today2", "DELIVERED", 3.0, nowMs - 500_000L),            // ₹16 today
             makeTrip("todayCancel", "CANCELLED", 5.0, nowMs - 200_000L),       // ignored
-            makeTrip("yest1", "DELIVERED", 4.0, nowMs - dayMs),                // ₹48 yesterday
+            makeTrip("yest1", "DELIVERED", 4.0, nowMs - dayMs),                // ₹20 yesterday
             makeTrip("old", "DELIVERED", 10.0, nowMs - 10L * dayMs)            // outside 7d window
         )
 
@@ -118,12 +118,12 @@ class RiderAnalyticsEngineTest {
 
         assertEquals(7, series.size)
         assertEquals("Today", series.last().dayLabel)
-        assertEquals(52.0, series.last().earnings, 0.01)
+        assertEquals(28.0, series.last().earnings, 0.01)
         assertEquals(2, series.last().deliveries)
         assertEquals(5.0, series.last().distanceKm, 0.01)
 
         val yesterdayPoint = series[5]
-        assertEquals(44.0, yesterdayPoint.earnings, 0.01)
+        assertEquals(20.0, yesterdayPoint.earnings, 0.01)
         assertEquals(1, yesterdayPoint.deliveries)
         assertEquals(4.0, yesterdayPoint.distanceKm, 0.01)
     }
