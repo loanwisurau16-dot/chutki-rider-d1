@@ -179,6 +179,22 @@ jobs:
           console.log('Fast Rider startup thread contract: PASS');
           NODE
 
+      - name: Verify Rider COD deposit uses live Admin UPI, not a hard-coded fallback
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const models = fs.readFileSync('app/src/main/java/com/example/data/Models.kt', 'utf8');
+          const parser = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          const modal = fs.readFileSync('app/src/main/java/com/example/ui/screens/FleetModals.kt', 'utf8');
+          assert.ok(models.includes('val upiId: String = ""'), 'AdminSettings must not default to an obsolete Admin UPI ID');
+          assert.ok(parser.includes('upiId = settingsObj?.strOrNull("upiId")?.takeIf { it.isNotBlank() } ?: ""'), 'Rider sync parser must use only the published current Admin UPI value');
+          assert.ok(!parser.includes('gossaigaonbazar@apl'), 'Rider settings parser must not contain the old Admin UPI fallback');
+          assert.ok(modal.includes('Admin UPI is not configured yet'), 'Deposit UI must warn when Admin UPI is missing');
+          assert.ok(modal.includes('mode != "UPI" || adminSettings.upiId.isNotBlank()'), 'UPI deposit submission must be blocked without a configured Admin recipient');
+          console.log('Rider COD deposit live Admin UPI contract: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
