@@ -185,7 +185,7 @@ data class TripGroup(
 )
 
 data class AdminSettings(
-    val upiId: String = "gossaigaonbazar@apl",
+    val upiId: String = "",
     val riderBaseFee: Double = 12.0,
     val distanceEarningsEnabled: Boolean = true,
     val riderPerKmRate: Double = 4.0,
