@@ -5,6 +5,17 @@ on:
     branches: [main]
   push:
     branches: [main, chore/remove-unused-firebase-config]
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.env.example'
+      - 'metadata.json'
+      - 'public/**'
 
 permissions:
   contents: write
