@@ -42,6 +42,27 @@ object RiderEarningsCalculator {
         return round2(max(safeAuthoritative, calculateVerifiedCodDeposits(settlements)))
     }
 
+    /**
+     * Resolve the cash still requiring Admin handover from the same balance that
+     * the Worker uses to accept deposits. Pending handovers remain visible as
+     * cash-in-hand until Admin verifies them; legacy Worker responses fall back
+     * to collected minus verified deposits.
+     */
+    fun resolveCodCashInHand(
+        codCollected: Double,
+        codDeposited: Double,
+        codPending: Double,
+        authoritativeAvailableForDeposit: Double?
+    ): Double {
+        val available = authoritativeAvailableForDeposit
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+        val pending = codPending.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        if (available != null) return round2(available + pending)
+        val collected = codCollected.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val deposited = codDeposited.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        return round2((collected - deposited).coerceAtLeast(0.0))
+    }
+
     fun calculatePendingCodSettlements(settlements: List<SettlementRecord>): Double =
         round2(
             settlements.asSequence()
