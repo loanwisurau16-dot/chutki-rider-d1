@@ -2190,8 +2190,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 if (amount > availableNow + 0.01) {
                     error("Deposit exceeds remaining COD cash (Rs.%.2f).".format(availableNow))
                 }
-                val minNow = freshSummary.codPendingSettlement
-                    .let { state.adminSettings.minRiderCodDeposit.coerceAtLeast(0.0) }
+                val minNow = state.adminSettings.minRiderCodDeposit.coerceAtLeast(0.0)
                 val maxNow = state.adminSettings.maxRiderCodDeposit.coerceAtLeast(minNow)
                 val effectiveMinNow = minOf(minNow, availableNow)
                 if (amount + 0.01 < effectiveMinNow || amount > maxNow) {
