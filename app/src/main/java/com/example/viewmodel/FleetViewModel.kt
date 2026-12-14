@@ -2139,34 +2139,8 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             showToast("Only collected COD cash (UPI or Office Cash) can be deposited!", ToastType.DANGER)
             return
         }
-        val remainingCodDue = (state.netCashInHand - state.pendingCodSettlementAmount).coerceAtLeast(0.0)
-        if (remainingCodDue <= 0.0) {
-            showToast("No remaining COD cash to deposit!", ToastType.INFO)
-            return
-        }
-        if (amount <= 0.0) {
+        if (amount <= 0.0 || !amount.isFinite()) {
             showToast("Enter a valid COD deposit amount!", ToastType.DANGER)
-            return
-        }
-        if (amount > remainingCodDue + 0.01) {
-            showToast(
-                "Amount exceeds remaining COD cash (Rs.%.2f)!".format(remainingCodDue),
-                ToastType.DANGER
-            )
-            return
-        }
-        val min = state.adminSettings.minRiderCodDeposit
-        val max = state.adminSettings.maxRiderCodDeposit
-        val effectiveMin = if (remainingCodDue < min) remainingCodDue else min
-        if (amount + 0.01 < effectiveMin || amount > max) {
-            showToast(
-                if (remainingCodDue < min) {
-                    "Deposit full remaining COD cash (Rs.%.2f)!".format(remainingCodDue)
-                } else {
-                    "COD Deposit limit: Rs.${min.toInt()} to Rs.${max.toInt()}!"
-                },
-                ToastType.DANGER
-            )
             return
         }
         if (normalizedMode == "UPI") {
@@ -2215,6 +2189,19 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (amount > availableNow + 0.01) {
                     error("Deposit exceeds remaining COD cash (Rs.%.2f).".format(availableNow))
+                }
+                val minNow = freshSummary.codPendingSettlement
+                    .let { state.adminSettings.minRiderCodDeposit.coerceAtLeast(0.0) }
+                val maxNow = state.adminSettings.maxRiderCodDeposit.coerceAtLeast(minNow)
+                val effectiveMinNow = minOf(minNow, availableNow)
+                if (amount + 0.01 < effectiveMinNow || amount > maxNow) {
+                    error(
+                        if (availableNow < minNow) {
+                            "Deposit full remaining COD cash (Rs.%.2f).".format(availableNow)
+                        } else {
+                            "COD Deposit limit: Rs.${minNow.toInt()} to Rs.${maxNow.toInt()}."
+                        }
+                    )
                 }
                 repo.submitCodSettlement(
                     uid,
