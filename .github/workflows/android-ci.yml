@@ -195,6 +195,49 @@ jobs:
           console.log('Rider COD deposit live Admin UPI contract: PASS');
           NODE
 
+      - name: Verify Rider COD cash-in-hand and deposit use the same D1 balance
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const worker = fs.readFileSync('cloudflare-backend/src/index.js', 'utf8');
+          const models = fs.readFileSync('app/src/main/java/com/example/data/Models.kt', 'utf8');
+          const repository = fs.readFileSync('app/src/main/java/com/example/data/CloudflareFleetRepository.kt', 'utf8');
+          const calculator = fs.readFileSync('app/src/main/java/com/example/data/RiderEarningsCalculator.kt', 'utf8');
+          const viewModel = fs.readFileSync('app/src/main/java/com/example/viewmodel/FleetViewModel.kt', 'utf8');
+          const screen = fs.readFileSync('app/src/main/java/com/example/ui/screens/CodCashScreen.kt', 'utf8');
+
+          const syncStart = worker.indexOf('if (url.pathname === "/api/rider/sync"');
+          const syncEnd = worker.indexOf("// RIDER KYC:", syncStart);
+          assert.ok(syncStart >= 0 && syncEnd > syncStart, 'Rider sync route must exist');
+          const sync = worker.slice(syncStart, syncEnd);
+          assert.ok(sync.includes('(${riderCodRemainingBalanceSql()}) AS cod_available_for_deposit_paise'),
+            'Rider sync must return the same remaining-COD SQL expression used by deposit validation');
+          assert.ok(sync.includes('codAvailableForDepositPaise:Number(financialRow?.cod_available_for_deposit_paise||0)'),
+            'Rider sync JSON must expose the authoritative COD depositable balance');
+          assert.ok(sync.includes('.bind(uid,uid,uid,uid,uid,uid,uid,uid,uid,uid,uid).first()'),
+            'All 11 Rider financial SQL placeholders must be bound');
+
+          assert.ok(models.includes('val codAvailableForDeposit: Double? = null'),
+            'Rider financial model must carry the authoritative depositable balance');
+          assert.ok(repository.includes('codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise")'),
+            'Rider repository must parse the authoritative depositable balance');
+          assert.equal(
+            repository.split('codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise")').length - 1,
+            1,
+            'COD available balance must be parsed exactly once'
+          );
+          assert.ok(calculator.includes('fun resolveCodCashInHand('),
+            'Rider cash-in-hand must resolve using the authoritative balance');
+          assert.ok(viewModel.includes('repo.refreshRiderFinancialSummary(uid)'),
+            'Deposit open and submit must refresh the D1-backed COD balance');
+          assert.ok(viewModel.includes('authoritativeAvailableForDeposit = financialSummary?.codAvailableForDeposit'),
+            'Rider financial summary must drive the cash-in-hand display');
+          assert.ok(screen.includes('enabled = remainingToDeposit > 0.009'),
+            'Deposit COD button must be disabled when no depositable balance remains');
+          console.log('Rider COD summary, display, refresh and deposit guards: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
