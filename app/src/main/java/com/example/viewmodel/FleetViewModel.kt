@@ -1428,8 +1428,16 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 financialSummary?.codDeposited,
                 state.riderSettlements
             )
-            val lifetimePendingSettlement = financialSummary?.codPendingSettlement ?: calculatedPendingSettlement
-            val lifetimeCashInHand = (lifetimeCodCollected - lifetimeDeposited).coerceAtLeast(0.0)
+            val lifetimePendingSettlement = maxOf(
+                financialSummary?.codPendingSettlement ?: 0.0,
+                calculatedPendingSettlement
+            )
+            val lifetimeCashInHand = RiderEarningsCalculator.resolveCodCashInHand(
+                codCollected = lifetimeCodCollected,
+                codDeposited = lifetimeDeposited,
+                codPending = lifetimePendingSettlement,
+                authoritativeAvailableForDeposit = financialSummary?.codAvailableForDeposit
+            )
             val lifetimeTotalEarned = financialSummary?.totalEarned ?: totalRiderEarned
             val lifetimePaidPayout = financialSummary?.paidPayout ?: calculatedPaidPayout
             val lifetimePendingPayout = financialSummary?.pendingPayout ?: calculatedPendingPayout
@@ -2068,16 +2076,52 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openCodDepositModal() {
         val state = _uiState.value
-        val remainingCodDue = (state.netCashInHand - state.pendingCodSettlementAmount).coerceAtLeast(0.0)
-        if (state.netCashInHand <= 0.0) {
-            showToast("No COD cash balance to deposit!", ToastType.INFO)
-            return
+        val uid = (state.authState as? AuthUiState.SignedIn)?.uid ?: return
+        if (state.isModalBusy) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isModalBusy = true) }
+            val freshSummary = runCatching { repo.refreshRiderFinancialSummary(uid) }.getOrNull()
+            _uiState.update { it.copy(isModalBusy = false) }
+
+            if (freshSummary == null) {
+                showToast("Could not refresh COD balance. Check connection and try again.", ToastType.WARNING)
+                return@launch
+            }
+
+            val pending = freshSummary.codPendingSettlement.coerceAtLeast(0.0)
+            val available = freshSummary.codAvailableForDeposit
+                ?.takeIf { it.isFinite() && it >= 0.0 }
+                ?: (freshSummary.codCollected - freshSummary.codDeposited - pending).coerceAtLeast(0.0)
+            val cashInHand = RiderEarningsCalculator.resolveCodCashInHand(
+                codCollected = freshSummary.codCollected,
+                codDeposited = freshSummary.codDeposited,
+                codPending = pending,
+                authoritativeAvailableForDeposit = freshSummary.codAvailableForDeposit
+            )
+            _uiState.update {
+                it.copy(
+                    authoritativeFinancialSummary = freshSummary,
+                    totalCodCollected = freshSummary.codCollected,
+                    totalDeposited = freshSummary.codDeposited,
+                    pendingCodSettlementAmount = pending,
+                    netCashInHand = cashInHand
+                )
+            }
+
+            if (available <= 0.009) {
+                showToast(
+                    if (pending > 0.009) {
+                        "Your remaining COD cash is already pending Admin approval."
+                    } else {
+                        "All delivered COD cash is already settled. No deposit is due."
+                    },
+                    ToastType.INFO
+                )
+                return@launch
+            }
+            _uiState.update { it.copy(activeModal = ActiveModal.CodDeposit) }
         }
-        if (remainingCodDue <= 0.0) {
-            showToast("Your full COD cash deposit is already pending Admin approval.", ToastType.INFO)
-            return
-        }
-        _uiState.update { it.copy(activeModal = ActiveModal.CodDeposit) }
     }
 
     fun submitCodDeposit(amount: Double, mode: String, utr: String) {
@@ -2134,11 +2178,51 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         rateLimiter.recordAction("cod_deposit")
-        val clampedAmount = amount.coerceAtMost(remainingCodDue)
         viewModelScope.launch {
             _uiState.update { it.copy(isModalBusy = true) }
             runCatching {
-                repo.submitCodSettlement(uid, state.rider.name, clampedAmount, normalizedMode, utr.trim())
+                // Refresh against the same Worker/D1 balance that accepts the
+                // deposit. Never trust a stale screen snapshot for a cash handover.
+                val freshSummary = repo.refreshRiderFinancialSummary(uid)
+                    ?: error("Could not refresh COD balance. Check your connection and retry.")
+                val pendingNow = freshSummary.codPendingSettlement.coerceAtLeast(0.0)
+                val availableNow = freshSummary.codAvailableForDeposit
+                    ?.takeIf { it.isFinite() && it >= 0.0 }
+                    ?: (freshSummary.codCollected - freshSummary.codDeposited - pendingNow).coerceAtLeast(0.0)
+                val cashInHandNow = RiderEarningsCalculator.resolveCodCashInHand(
+                    codCollected = freshSummary.codCollected,
+                    codDeposited = freshSummary.codDeposited,
+                    codPending = pendingNow,
+                    authoritativeAvailableForDeposit = freshSummary.codAvailableForDeposit
+                )
+                _uiState.update {
+                    it.copy(
+                        authoritativeFinancialSummary = freshSummary,
+                        totalCodCollected = freshSummary.codCollected,
+                        totalDeposited = freshSummary.codDeposited,
+                        pendingCodSettlementAmount = pendingNow,
+                        netCashInHand = cashInHandNow
+                    )
+                }
+                if (availableNow <= 0.009) {
+                    error(
+                        if (pendingNow > 0.009) {
+                            "Your remaining COD cash is already pending Admin approval."
+                        } else {
+                            "All delivered COD cash is already settled. No deposit is due."
+                        }
+                    )
+                }
+                if (amount > availableNow + 0.01) {
+                    error("Deposit exceeds remaining COD cash (Rs.%.2f).".format(availableNow))
+                }
+                repo.submitCodSettlement(
+                    uid,
+                    state.rider.name,
+                    amount.coerceAtMost(availableNow),
+                    normalizedMode,
+                    utr.trim()
+                )
             }.onSuccess {
                 closeModal()
                 showToast("COD cash deposit submitted to Admin for approval!", ToastType.SUCCESS)
