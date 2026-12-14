@@ -233,6 +233,44 @@ class RiderEarningsCalculatorTest {
         assertEquals(30.0, RiderEarningsCalculator.calculatePendingCodSettlements(settlements), 0.001)
     }
 
+
+    @Test
+    fun `authoritative COD balance prevents already verified cash from appearing in hand`() {
+        val cashInHand = RiderEarningsCalculator.resolveCodCashInHand(
+            codCollected = 3796.0,
+            codDeposited = 3796.0,
+            codPending = 0.0,
+            authoritativeAvailableForDeposit = 0.0
+        )
+
+        assertEquals(0.0, cashInHand, 0.001)
+    }
+
+    @Test
+    fun `pending COD handover stays visible but is not depositable twice`() {
+        val cashInHand = RiderEarningsCalculator.resolveCodCashInHand(
+            codCollected = 3796.0,
+            codDeposited = 2847.0,
+            codPending = 949.0,
+            authoritativeAvailableForDeposit = 0.0
+        )
+
+        assertEquals(949.0, cashInHand, 0.001)
+        assertEquals(0.0, cashInHand - 949.0, 0.001)
+    }
+
+    @Test
+    fun `legacy Worker falls back to collected minus verified deposits`() {
+        val cashInHand = RiderEarningsCalculator.resolveCodCashInHand(
+            codCollected = 3796.0,
+            codDeposited = 949.0,
+            codPending = 0.0,
+            authoritativeAvailableForDeposit = null
+        )
+
+        assertEquals(2847.0, cashInHand, 0.001)
+    }
+
     @Test
     fun `production earning policy is fixed 12 through 2km then 4 per started extra km`() {
         val settings = AdminSettings()

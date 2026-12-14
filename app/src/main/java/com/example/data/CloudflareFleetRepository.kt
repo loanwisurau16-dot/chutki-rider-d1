@@ -251,7 +251,10 @@ class CloudflareFleetRepository(context: Context) {
             }
         }
 
-        private suspend fun fetchRiderSyncLocked(uid: String) {
+        suspend fun refreshRiderSync(uid: String): Boolean =
+            riderSyncMutex.withLock { fetchRiderSyncLocked(uid) }
+
+        private suspend fun fetchRiderSyncLocked(uid: String): Boolean {
             val result = requestJson("GET", "/api/rider/sync", body = null, requireAuth = true)
             result.onSuccess { root ->
                 backendConnected.value = true
@@ -285,6 +288,9 @@ class CloudflareFleetRepository(context: Context) {
                                 codCollected = summary.optLong("codCollectedPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 codDeposited = summary.optLong("codDepositedPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 codPendingSettlement = summary.optLong("codPendingPaise", 0L).coerceAtLeast(0L) / 100.0,
+                                codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise") && !summary.isNull("codAvailableForDepositPaise")) {
+                                    summary.optLong("codAvailableForDepositPaise", 0L).coerceAtLeast(0L) / 100.0
+                                } else null,
                                 totalEarned = summary.optLong("totalEarnedPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 paidPayout = summary.optLong("paidPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 pendingPayout = summary.optLong("pendingPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
@@ -302,6 +308,7 @@ class CloudflareFleetRepository(context: Context) {
                     backendConnected.value = false
                 }
             }
+            return result.isSuccess
         }
 
         suspend fun requestJson(
@@ -703,6 +710,12 @@ class CloudflareFleetRepository(context: Context) {
     fun observeRiderFinancialSummary(): Flow<RiderFinancialSummary?> {
         engine.ensureStarted()
         return engine.snapshot.map { it.financialSummary }.distinctUntilChanged()
+    }
+
+    /** Wait for a fresh D1-backed Rider sync before enabling COD handover actions. */
+    suspend fun refreshRiderFinancialSummary(uid: String): RiderFinancialSummary? {
+        engine.ensureStarted()
+        return if (engine.refreshRiderSync(uid)) engine.snapshot.value.financialSummary else null
     }
 
     suspend fun updateRiderOnline(uid: String, online: Boolean, shiftStartedAtMs: Long = 0L) {
