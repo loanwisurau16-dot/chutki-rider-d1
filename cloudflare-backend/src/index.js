@@ -1791,6 +1791,62 @@ export default {
       return new Response(null, { headers: responseHeaders });
     }
 
+    // Public Store updater endpoints. GitHub remains an upstream asset host only:
+    // the Android client talks exclusively to this Worker and downloads the APK
+    // in-app, so no GitHub release URL is exposed to the device UI/browser.
+    if (url.pathname === "/api/app-updates/store/manifest" && request.method === "GET") {
+      try {
+        const upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest/download/update.json",
+          { headers: { Accept: "application/json" } }
+        );
+        if (!upstream.ok) {
+          return response({ success: false, message: "Store update manifest is temporarily unavailable" }, 502);
+        }
+
+        const manifest = await upstream.json();
+        if (manifest?.packageName !== "com.chutki.store" ||
+            !Number.isSafeInteger(Number(manifest?.versionCode)) ||
+            Number(manifest.versionCode) < 1) {
+          return response({ success: false, message: "Store update manifest is invalid" }, 502);
+        }
+
+        manifest.downloadUrl = url.origin + "/api/app-updates/store/download";
+        const headers = new Headers(responseHeaders);
+        headers.set("Content-Type", "application/json; charset=utf-8");
+        headers.set("Cache-Control", "public, max-age=60, s-maxage=60");
+        headers.set("X-Content-Type-Options", "nosniff");
+        return new Response(JSON.stringify(manifest), { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not load Store update information" }, 502);
+      }
+    }
+
+    if (url.pathname === "/api/app-updates/store/download" && request.method === "GET") {
+      try {
+        const upstream = await fetch(
+          "https://github.com/loanwisurau16-dot/Chutki-store-cloud/releases/latest/download/Chutki-Store.apk",
+          { headers: { Accept: "application/octet-stream" } }
+        );
+        const contentType = String(upstream.headers.get("content-type") || "").toLowerCase();
+        if (!upstream.ok || !upstream.body || contentType.includes("text/html")) {
+          return response({ success: false, message: "Store APK download is temporarily unavailable" }, 502);
+        }
+
+        const headers = new Headers({
+          "Content-Type": "application/vnd.android.package-archive",
+          "Content-Disposition": 'attachment; filename="Chutki-Store.apk"',
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff"
+        });
+        const contentLength = upstream.headers.get("content-length");
+        if (contentLength && /^\\d+$/.test(contentLength)) headers.set("Content-Length", contentLength);
+        return new Response(upstream.body, { status: 200, headers });
+      } catch {
+        return response({ success: false, message: "Could not download the Store APK" }, 502);
+      }
+    }
+
     // Public, read-only rider configuration used before authentication.
     // Only explicitly approved public keys are exposed; never return arbitrary app_settings rows.
     if (url.pathname === "/api/public-settings" && request.method === "GET") {
@@ -4860,9 +4916,23 @@ if (url.pathname === "/api/store/orders/reject" && request.method === "POST") {
     const store = await env.DB.prepare("SELECT id,status,approved,suspended FROM stores WHERE owner_id = ? LIMIT 1").bind(authResult.user.id).first();
     if (!store) return response({ success: false, message: "Store profile not found" }, 404);
     if (store.status !== "active" || Number(store.approved) !== 1 || Number(store.suspended) === 1) return response({ success:false,message:"Only an approved active Store can reject orders" },403);
-    const order = await env.DB.prepare("SELECT id, status, cancellation_locked FROM orders WHERE id = ? AND store_id = ? LIMIT 1").bind(orderId, store.id).first();
+    const order = await env.DB.prepare("SELECT id,status,cancellation_locked,cancelled_by,cancel_reason FROM orders WHERE id=? AND store_id=? LIMIT 1").bind(orderId, store.id).first();
     if (!order) return response({ success: false, message: "Order not found" }, 404);
-    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(order.status)) {
+    // The first request may have committed even when the Store app lost its HTTP
+    // response. A repeated reject by the same Store must be safe and idempotent:
+    // return success without restoring stock or writing a second order event.
+    if (String(order.status || "").toLowerCase() === "cancelled" &&
+        String(order.cancelled_by || "").toLowerCase() === "store") {
+      return response({
+        success: true,
+        order_id: orderId,
+        status: "cancelled",
+        already_rejected: true,
+        inventoryRestored: true,
+        cancel_reason: order.cancel_reason || ""
+      });
+    }
+    if (Number(order.cancellation_locked) === 1 || !["placed", "confirmed", "preparing"].includes(String(order.status || "").toLowerCase())) {
       return response({ success: false, message: "Order can no longer be rejected by the store" }, 409);
     }
     const now = new Date().toISOString();
@@ -5648,7 +5718,7 @@ if (
             o.pickup_code_hash,o.pickup_verified_at,o.cancellation_locked,o.status,
             o.subtotal_paise,o.delivery_fee_paise,o.total_paise,o.payment_status,o.payment_method,
             o.customer_address,o.customer_phone,o.delivery_latitude,o.delivery_longitude,
-            o.cancel_reason,o.created_at,o.updated_at
+            o.cancel_reason,o.cancelled_by,o.created_at,o.updated_at
           FROM orders o
           LEFT JOIN users ru ON ru.id=o.rider_id
           WHERE o.store_id=? AND o.id IN (SELECT value FROM json_each(?))
@@ -5768,6 +5838,7 @@ if (
         o.delivery_latitude,
         o.delivery_longitude,
         o.cancel_reason,
+        o.cancelled_by,
         o.created_at,
         o.updated_at
       FROM orders o
@@ -9251,10 +9322,53 @@ if (url.pathname === "/api/admin/store-applications/review" && request.method ==
         if (b.action === "store-update") {
           const sid=id(b.storeId),v=b.value||{};
           if(!sid) return response({success:false,message:"Store ID required"},400);
-          const res=await env.DB.prepare("UPDATE stores SET name=?,address=?,latitude=?,longitude=?,phone=?,cuisine=?,upi_id=?,hours=?,image_url=?,location_link=?,admin_note=?,approved=?,is_open=?,suspended=?,status=CASE WHEN ?=1 THEN 'suspended' WHEN ?=1 THEN 'active' ELSE 'pending' END,updated_at=? WHERE id=?").bind(note(v.name),note(v.address),v.lat==null?null:Number(v.lat),v.lng==null?null:Number(v.lng),note(v.phone),note(v.cuisine),note(v.upiId),note(v.hours),note(v.imageUrl),note(v.locationLink),note(v.adminNote),v.approved?1:0,v.isOpen?1:0,v.suspended?1:0,v.suspended?1:0,v.approved?1:0,now,sid).run();
-          if(!res.meta.changes) return response({success:false,message:"Store not found"},404);
-          await audit("STORE_UPDATED","store",sid,{});
-          return response({success:true});
+
+          const hours=note(v.hours);
+          const approved=v.approved===true || Number(v.approved)===1;
+          const suspended=v.suspended===true || Number(v.suspended)===1;
+          const requestedOpen=v.isOpen===true || Number(v.isOpen)===1;
+          const existing=await env.DB.prepare("SELECT id FROM stores WHERE id=? LIMIT 1").bind(sid).first();
+          if(!existing) return response({success:false,message:"Store not found"},404);
+
+          // Admin's Store Open/Close checkbox is a manual override, not just the
+          // underlying is_open column. Persist it beside the daily hours schedule
+          // so the Admin dashboard, Store profile and Customer catalog agree.
+          const settingsPath="store/"+sid+"/profile_settings";
+          const settingsRow=await env.DB.prepare("SELECT value_json FROM admin_documents WHERE path=? LIMIT 1").bind(settingsPath).first();
+          let previousSettings={};
+          try { previousSettings=settingsRow?.value_json ? JSON.parse(settingsRow.value_json) : {}; } catch {}
+          const manualOverrideUntil=getStoreStatusOverrideExpiry(hours,requestedOpen,Date.now());
+          const nextSettings={
+            ...previousSettings,
+            manualStoreStatusOverride:manualOverrideUntil ? (requestedOpen ? "OPEN" : "CLOSED") : null,
+            manualStoreStatusOverrideUntil:manualOverrideUntil
+          };
+
+          const statements=[
+            env.DB.prepare("UPDATE stores SET name=?,address=?,latitude=?,longitude=?,phone=?,cuisine=?,upi_id=?,hours=?,image_url=?,location_link=?,admin_note=?,approved=?,is_open=?,suspended=?,status=CASE WHEN ?=1 THEN 'suspended' WHEN ?=1 THEN 'active' ELSE 'pending' END,updated_at=? WHERE id=?")
+              .bind(note(v.name),note(v.address),v.lat==null?null:Number(v.lat),v.lng==null?null:Number(v.lng),note(v.phone),note(v.cuisine),note(v.upiId),hours,note(v.imageUrl),note(v.locationLink),note(v.adminNote),approved?1:0,requestedOpen?1:0,suspended?1:0,suspended?1:0,approved?1:0,now,sid),
+            env.DB.prepare("INSERT INTO admin_documents(path,value_json,updated_by,created_at,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET value_json=excluded.value_json,updated_by=excluded.updated_by,updated_at=excluded.updated_at")
+              .bind(settingsPath,JSON.stringify(nextSettings),actor.id,now,now),
+            audit("STORE_UPDATED","store",sid,{approved,suspended,isOpen:requestedOpen,manualOverrideUntil})
+          ];
+          const results=await env.DB.batch(statements);
+          if(Number(results?.[0]?.meta?.changes||0)!==1) return response({success:false,message:"Store was not updated; refresh and retry"},404);
+
+          const effectiveOpen=getEffectiveStoreOpen({
+            status:suspended ? "suspended" : (approved ? "active" : "pending"),
+            approved:approved ? 1 : 0,
+            suspended:suspended ? 1 : 0,
+            is_open:requestedOpen ? 1 : 0,
+            hours
+          },nextSettings,Date.now());
+          const message=effectiveOpen
+            ? (manualOverrideUntil ? "Store is open by Admin until the next scheduled closing time." : "Store is open.")
+            : (suspended
+              ? "Store profile saved, but the Store remains closed because it is suspended."
+              : (!approved
+                ? "Store profile saved, but the Store remains closed until Admin approval."
+                : "Store is closed by its schedule or Admin setting."));
+          return response({success:true,is_open:effectiveOpen,manual_override_until:manualOverrideUntil,message});
         }
         if (b.action === "product-save") {
           const sid=id(b.storeId),pid=id(b.productId)||crypto.randomUUID(),v=b.value||{};
