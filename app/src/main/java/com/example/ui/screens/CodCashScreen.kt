@@ -163,11 +163,26 @@ fun CodCashScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted
                             )
+                            if (remainingToDeposit <= 0.009) {
+                                Text(
+                                    text = if (pendingCodSettlementAmount > 0.009) {
+                                        "Remaining COD handover is pending Admin approval."
+                                    } else {
+                                        "All delivered COD cash is already settled. No deposit is due."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                            }
                         }
                         Spacer(Modifier.width(8.dp))
                         Button(
                             onClick = onOpenDepositModal,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF22C55E)),
+                            enabled = remainingToDeposit > 0.009,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF22C55E),
+                                disabledContainerColor = Color(0xFF334155)
+                            ),
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                             modifier = Modifier
