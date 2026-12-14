@@ -291,9 +291,6 @@ class CloudflareFleetRepository(context: Context) {
                                 codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise") && !summary.isNull("codAvailableForDepositPaise")) {
                                     summary.optLong("codAvailableForDepositPaise", 0L).coerceAtLeast(0L) / 100.0
                                 } else null,
-                                codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise") && !summary.isNull("codAvailableForDepositPaise")) {
-                                    summary.optLong("codAvailableForDepositPaise", 0L).coerceAtLeast(0L) / 100.0
-                                } else null,
                                 totalEarned = summary.optLong("totalEarnedPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 paidPayout = summary.optLong("paidPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 pendingPayout = summary.optLong("pendingPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
