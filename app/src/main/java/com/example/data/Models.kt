@@ -296,6 +296,8 @@ data class RiderFinancialSummary(
     val codCollected: Double = 0.0,
     val codDeposited: Double = 0.0,
     val codPendingSettlement: Double = 0.0,
+    /** Remaining verified delivered COD that is not pending or already settled, from Worker/D1. */
+    val codAvailableForDeposit: Double? = null,
     val totalEarned: Double = 0.0,
     val paidPayout: Double = 0.0,
     val pendingPayout: Double = 0.0,
