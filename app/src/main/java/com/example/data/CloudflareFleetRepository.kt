@@ -291,6 +291,9 @@ class CloudflareFleetRepository(context: Context) {
                                 codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise") && !summary.isNull("codAvailableForDepositPaise")) {
                                     summary.optLong("codAvailableForDepositPaise", 0L).coerceAtLeast(0L) / 100.0
                                 } else null,
+                                codAvailableForDeposit = if (summary.has("codAvailableForDepositPaise") && !summary.isNull("codAvailableForDepositPaise")) {
+                                    summary.optLong("codAvailableForDepositPaise", 0L).coerceAtLeast(0L) / 100.0
+                                } else null,
                                 totalEarned = summary.optLong("totalEarnedPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 paidPayout = summary.optLong("paidPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
                                 pendingPayout = summary.optLong("pendingPayoutPaise", 0L).coerceAtLeast(0L) / 100.0,
@@ -713,9 +716,9 @@ class CloudflareFleetRepository(context: Context) {
     }
 
     /** Wait for a fresh D1-backed Rider sync before enabling COD handover actions. */
-    suspend fun refreshRiderFinancials(uid: String): Boolean {
+    suspend fun refreshRiderFinancialSummary(uid: String): RiderFinancialSummary? {
         engine.ensureStarted()
-        return engine.refreshRiderSync(uid)
+        return if (engine.refreshRiderSync(uid)) engine.snapshot.value.financialSummary else null
     }
 
     suspend fun updateRiderOnline(uid: String, online: Boolean, shiftStartedAtMs: Long = 0L) {
