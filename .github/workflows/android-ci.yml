@@ -4,7 +4,10 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main, chore/remove-unused-firebase-config]
+    branches: [main, chore/remove-unused-firebase-config, beta]
+    paths-ignore:
+      - beta-update.json
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -243,7 +246,12 @@ jobs:
 
       - name: Build debug APK
         if: always()
-        run: gradle --no-daemon assembleDebug
+        run: |
+          if [ "$GITHUB_REF_NAME" = "beta" ]; then
+            gradle --no-daemon -PappUpdateChannel=beta assembleDebug
+          else
+            gradle --no-daemon -PappUpdateChannel=stable assembleDebug
+          fi
 
       - name: Verify Rider APK package, version and signing identity
         if: success()
@@ -280,7 +288,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: chutki-rider-debug-apk
+          name: chutki-rider-${{ github.ref_name }}-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
@@ -311,3 +319,47 @@ jobs:
             update.json
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare Beta Rider APK and update manifest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Chutki-Rider-Beta.apk
+          cat > beta-update.json <<EOF
+          {
+            "app": "rider",
+            "channel": "beta",
+            "packageName": "com.aistudio.gossaigaonfleet.rx7k2m",
+            "versionCode": ${GITHUB_RUN_NUMBER},
+            "versionName": "1.1.${GITHUB_RUN_NUMBER}",
+            "downloadUrl": "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/download/rider-beta-v${GITHUB_RUN_NUMBER}/Chutki-Rider-Beta.apk",
+            "releaseNotes": "Chutki Rider Beta build. Uses the production Cloudflare D1 backend; test accounts only.",
+            "forceUpdate": false
+          }
+          EOF
+
+      - name: Publish Rider Beta APK prerelease
+        if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rider-beta-v${{ github.run_number }}
+          name: Chutki Rider Beta v1.1.${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          files: |
+            Chutki-Rider-Beta.apk
+            beta-update.json
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish Rider Beta update feed on beta branch
+        if: github.event_name == 'push' && github.ref == 'refs/heads/beta'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add beta-update.json
+          if git diff --cached --quiet; then
+            echo "Beta update manifest is unchanged."
+          else
+            git commit -m "Publish Rider Beta update manifest v${GITHUB_RUN_NUMBER}"
+            git push origin HEAD:beta
+          fi
