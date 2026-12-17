@@ -141,7 +141,12 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppUpdateChecker.checkForUpdate(this, "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/update.json")
+        val updateManifestUrl = if (BuildConfig.APP_UPDATE_CHANNEL == "beta") {
+            "https://raw.githubusercontent.com/loanwisurau16-dot/chutki-rider-d1/beta/beta-update.json"
+        } else {
+            "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/update.json"
+        }
+        AppUpdateChecker.checkForUpdate(this, updateManifestUrl)
         pendingTargetTab.value = intent?.getStringExtra(FleetNotificationHelper.EXTRA_TARGET_TAB)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
