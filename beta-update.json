@@ -1,0 +1,10 @@
+{
+  "app": "rider",
+  "channel": "beta",
+  "packageName": "com.aistudio.gossaigaonfleet.rx7k2m",
+  "versionCode": 442,
+  "versionName": "1.1.442",
+  "downloadUrl": "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/download/rider-beta-v442/Chutki-Rider-Beta.apk",
+  "releaseNotes": "Chutki Rider Beta build. Uses the production Cloudflare D1 backend; test accounts only.",
+  "forceUpdate": false
+}
