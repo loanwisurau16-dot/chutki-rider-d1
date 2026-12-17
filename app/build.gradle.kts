@@ -16,6 +16,8 @@ android {
     val ciVersionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
     versionCode = ciVersionCode
     versionName = "1.1.$ciVersionCode"
+    val appUpdateChannel = providers.gradleProperty("appUpdateChannel").orElse("stable").get()
+    buildConfigField("String", "APP_UPDATE_CHANNEL", "\"$appUpdateChannel\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
