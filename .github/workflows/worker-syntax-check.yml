@@ -63,6 +63,8 @@ jobs:
           node --check cloudflare-backend/src/pickup-code-crypto.mjs
           node --check cloudflare-backend/src/trip-earnings.mjs
           node --check cloudflare-backend/src/delivery-pricing.mjs
+      - name: Service-area delivery pricing and fallback regression tests
+        run: node --test cloudflare-backend/tests/delivery-pricing.test.mjs
       - name: Encrypted Store pickup code and arrival geofence tests
         run: node --test cloudflare-backend/tests/store-arrival-pickup-code.test.mjs
       - name: Store product create idempotency regression tests
