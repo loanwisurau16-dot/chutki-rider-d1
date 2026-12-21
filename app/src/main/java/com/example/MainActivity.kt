@@ -142,13 +142,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppUpdateChecker.checkForUpdate(this, "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/update.json")
-
-
-    override fun onResume() {
-        super.onResume()
-        AppUpdateChecker.resumePendingInstall(this)
-    }
-
         pendingTargetTab.value = intent?.getStringExtra(FleetNotificationHelper.EXTRA_TARGET_TAB)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -162,6 +155,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppUpdateChecker.resumePendingInstall(this)
     }
 
     override fun onNewIntent(intent: Intent) {
