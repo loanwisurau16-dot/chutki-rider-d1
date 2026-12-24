@@ -160,6 +160,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         AppUpdateChecker.resumePendingInstall(this)
+        // Re-check when Rider returns to foreground so updates published while
+        // the app was already open are discovered without requiring a force-stop.
+        AppUpdateChecker.checkForUpdate(
+            this,
+            "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/update.json"
+        )
     }
 
     override fun onNewIntent(intent: Intent) {
