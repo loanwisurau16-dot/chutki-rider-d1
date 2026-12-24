@@ -288,6 +288,7 @@ jobs:
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk Chutki-Rider.apk
+          APK_SHA256="$(sha256sum Chutki-Rider.apk | awk '{print $1}')"
           cat > update.json <<EOF
           {
             "app": "rider",
@@ -295,7 +296,8 @@ jobs:
             "versionCode": ${GITHUB_RUN_NUMBER},
             "versionName": "1.1.${GITHUB_RUN_NUMBER}",
             "downloadUrl": "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/Chutki-Rider.apk",
-            "releaseNotes": "Chutki Rider app update",
+            "apkSha256": "${APK_SHA256}",
+            "releaseNotes": "Improved in-app update delivery and APK integrity verification",
             "forceUpdate": false
           }
           EOF
