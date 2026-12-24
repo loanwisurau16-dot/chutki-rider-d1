@@ -26,8 +26,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 object AppUpdateChecker {
     private const val TAG = "ChutkiRiderUpdate"
-    private const val MANIFEST_URL = "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/update.json"
-    private const val APK_URL = "https://github.com/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/Chutki-Rider.apk"
+    private const val UPDATE_HOST = "chutki-api.nurhussainpramanik15.workers.dev"
+    private const val MANIFEST_URL = "https://$UPDATE_HOST/api/app-updates/rider/manifest"
+    private const val APK_URL = "https://$UPDATE_HOST/api/app-updates/rider/download"
     private const val PREFS = "chutki_rider_update"
     private const val PENDING = "pending_apk"
     private const val MIME = "application/vnd.android.package-archive"
@@ -207,9 +208,7 @@ object AppUpdateChecker {
             val host = current.host.lowercase(Locale.ROOT)
             if (current.protocol != "https" || current.userInfo != null ||
                 (current.port != -1 && current.port != 443) ||
-                host !in setOf("github.com", "release-assets.githubusercontent.com",
-                    "objects.githubusercontent.com", "github-releases.githubusercontent.com",
-                    "objects-origin.githubusercontent.com")) {
+                host !in setOf(UPDATE_HOST)) {
                 throw IOException("Update server redirected to an untrusted host.")
             }
             val connection = (current.openConnection() as HttpURLConnection).apply {
@@ -233,9 +232,8 @@ object AppUpdateChecker {
 
     private fun isTrustedDownloadUrl(value: String): Boolean = runCatching {
         val url = URL(value)
-        url.protocol == "https" && url.host == "github.com" && url.port == -1 &&
-            url.userInfo == null &&
-            url.path == "/loanwisurau16-dot/chutki-rider-d1/releases/latest/download/Chutki-Rider.apk" &&
+        url.protocol == "https" && url.host == UPDATE_HOST && url.port == -1 &&
+            url.userInfo == null && url.path == "/api/app-updates/rider/download" &&
             url.query == null && url.ref == null
     }.getOrDefault(false)
 
