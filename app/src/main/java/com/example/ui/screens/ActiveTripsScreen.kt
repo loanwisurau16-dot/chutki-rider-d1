@@ -258,9 +258,19 @@ fun ActiveTripsScreen(
                     modifier = Modifier.fillMaxWidth().testTag("active_trip_search_input"),
                     singleLine = true,
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                    placeholder = { Text("Search trip ID, order ID, phone, address or Store...") },
+                    placeholder = { Text("Search trip, order, phone, address or store...") },
                     shape = RoundedCornerShape(12.dp)
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = "Swipe to see more filters",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextMuted
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -310,6 +320,18 @@ fun ActiveTripsScreen(
                             color = TextMuted,
                             textAlign = TextAlign.Center
                         )
+                        if (activeTrips.isNotEmpty()) {
+                            Spacer(Modifier.height(14.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    tripSearch = ""
+                                    tripFilter = "ALL"
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Clear search & filters")
+                            }
+                        }
                     }
                 }
             }
