@@ -129,7 +129,8 @@ fun ActiveTripsScreen(
     onStartDoorstep: (String) -> Unit,
     onOpenDeliveryVerify: (tripId: String, totalAmt: Double, isPrepaid: Boolean, openScanner: Boolean) -> Unit,
     onQuickOrderQrScan: (String) -> String?,
-    onOpenSosModal: (String) -> Unit
+    onOpenSosModal: (String) -> Unit,
+    acceptingTripIds: Set<String> = emptySet()
 ) {
     var showQuickQrScanner by remember { mutableStateOf(false) }
     var tripSearch by remember { mutableStateOf("") }
@@ -145,7 +146,7 @@ fun ActiveTripsScreen(
         val query = tripSearch.trim().lowercase()
         activeTrips.filter { trip ->
             val postPickupLocked = SecurityUtils.isTripPostPickupLocked(trip)
-            val accepted = trip.orders.all { it.riderAccepted == true }
+            val accepted = SecurityUtils.isTripAccepted(trip)
             val isNew = !accepted && !postPickupLocked
             val hasAttention = trip.emergencyAlert || trip.orders.any { order ->
                 order.emergencyAlert ||
@@ -349,6 +350,7 @@ fun ActiveTripsScreen(
                         timeoutSec = adminSettings.riderAcceptTimeoutSec,
                         remainingSec = countdownByTrip[trip.tripId] ?: adminSettings.riderAcceptTimeoutSec,
                         allowPass = adminSettings.allowRiderPassTrip,
+                        isAccepting = trip.tripId in acceptingTripIds,
                         getRiderFee = getRiderFee,
                         onAccept = { onAcceptTrip(trip.tripId) },
                         onPass = { onPassTripDirect(trip.tripId, "Rider declined") }
@@ -389,6 +391,7 @@ private fun IncomingTripCard(
     timeoutSec: Int,
     remainingSec: Int,
     allowPass: Boolean,
+    isAccepting: Boolean,
     getRiderFee: (OrderRecord) -> Double,
     onAccept: () -> Unit,
     onPass: () -> Unit
@@ -534,6 +537,7 @@ private fun IncomingTripCard(
                 if (allowPass) {
                     OutlinedButton(
                         onClick = onPass,
+                        enabled = !isAccepting,
                         border = BorderStroke(1.dp, CrimsonDanger.copy(alpha = 0.6f)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f).height(48.dp).testTag("pass_incoming_trip_${trip.tripId}")
@@ -543,6 +547,7 @@ private fun IncomingTripCard(
                 }
                 Button(
                     onClick = onAccept,
+                    enabled = !isAccepting,
                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.weight(1.5f).height(48.dp).testTag("accept_trip_${trip.tripId}")
@@ -550,7 +555,7 @@ private fun IncomingTripCard(
                     Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        "Accept (+${RiderEarningsCalculator.formatRupees(totalFee)})",
+                        if (isAccepting) "Accepting…" else "Accept (+${RiderEarningsCalculator.formatRupees(totalFee)})",
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
