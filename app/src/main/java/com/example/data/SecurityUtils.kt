@@ -116,6 +116,12 @@ object SecurityUtils {
     fun isTripPostPickupLocked(trip: TripGroup): Boolean =
         trip.orders.any { isOrderPostPickupLocked(it) }
 
+    fun isTripAccepted(trip: TripGroup): Boolean =
+        trip.orders.any { it.riderAccepted == true || (it.riderAcceptedAt ?: 0L) > 0L }
+
+    fun isTripPassLocked(trip: TripGroup): Boolean =
+        isTripAccepted(trip) || isTripPostPickupLocked(trip)
+
     data class ValidationResult(val valid: Boolean, val reason: String = "")
 
     fun validateSettlementUtr(utr: String?, existingSettlements: List<SettlementRecord>): ValidationResult {
