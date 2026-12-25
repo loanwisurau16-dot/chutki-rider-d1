@@ -301,10 +301,10 @@ jobs:
           NODE
           const foregroundXml = fs.readFileSync('app/src/main/res/drawable/ic_launcher_foreground.xml', 'utf8');
           const backgroundXml = fs.readFileSync('app/src/main/res/drawable/ic_launcher_background.xml', 'utf8');
-          assert.match(foregroundXml, /android:drawable="@drawable\\/chutki_rider_wordmark"/, 'Adaptive launcher must use the complete horizontal Chutki Rider wordmark');
-          assert.match(foregroundXml, /android:width="64dp"/, 'Adaptive launcher wordmark must stay within the horizontal safe area');
-          assert.match(foregroundXml, /android:height="33dp"/, 'Adaptive launcher wordmark must preserve its original aspect ratio');
-          assert.match(backgroundXml, /#FFFFFF/i, 'Adaptive launcher background must be white behind the supplied branding');
+          assert.ok(foregroundXml.includes('android:drawable="@drawable/chutki_rider_wordmark"'), 'Adaptive launcher must use the complete horizontal Chutki Rider wordmark');
+          assert.ok(foregroundXml.includes('android:width="64dp"'), 'Adaptive launcher wordmark must stay within the horizontal safe area');
+          assert.ok(foregroundXml.includes('android:height="33dp"'), 'Adaptive launcher wordmark must preserve its original aspect ratio');
+          assert.ok(backgroundXml.toUpperCase().includes('#FFFFFF'), 'Adaptive launcher background must be white behind the supplied branding');
           const wordmarkPng = fs.readFileSync('app/src/main/res/drawable/chutki_rider_wordmark.png');
           assert.equal(wordmarkPng.readUInt32BE(16), 300, 'Chutki Rider source wordmark width');
           assert.equal(wordmarkPng.readUInt32BE(20), 154, 'Chutki Rider source wordmark height');
