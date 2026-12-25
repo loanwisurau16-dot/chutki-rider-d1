@@ -337,7 +337,7 @@ fun ActiveTripsScreen(
             }
         } else {
             items(filteredActiveTrips, key = { it.tripId }) { trip ->
-                val isAccepted = trip.orders.all { it.riderAccepted == true }
+                val isAccepted = SecurityUtils.isTripAccepted(trip)
                 val isPostPickupLocked = SecurityUtils.isTripPostPickupLocked(trip)
                 if (!isAccepted && !isPostPickupLocked) {
                     IncomingTripCard(
@@ -653,6 +653,7 @@ private fun ActiveMultiStoreTripCard(
         }
     }
     val isPostPickupLocked = SecurityUtils.isTripPostPickupLocked(trip)
+    val isTripAccepted = SecurityUtils.isTripAccepted(trip)
     val isMultiStore = trip.orders.size > 1
     val totalBill = trip.orders.sumOf { it.totalAmount }
     val earningSummary = RiderEarningsCalculator.calculateTripEarning(trip, stores, adminSettings, riderLat = riderLat, riderLng = riderLng)
@@ -725,12 +726,42 @@ private fun ActiveMultiStoreTripCard(
             }
 
             Spacer(Modifier.height(10.dp))
-            val isOutForDeliveryStage = trip.orders.any { it.status == "OUT_FOR_DELIVERY" }
+            val isOutForDeliveryStage = trip.orders.all { it.status == "OUT_FOR_DELIVERY" }
             TripStageProgressStepper(
                 pickupCompleted = allStoresPickedUp,
                 inTransitActive = isOutForDeliveryStage
             )
             Spacer(Modifier.height(12.dp))
+            TripTimestampTimeline(trip)
+
+            if (isTripAccepted && !isPostPickupLocked) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AmberWarning.copy(alpha = 0.14f))
+                        .border(1.2.dp, AmberWarning, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Lock, contentDescription = "Trip pass locked after acceptance", tint = AmberLight, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "TRIP ACCEPTED — PASS LOCKED",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = AmberLight
+                        )
+                        Text(
+                            text = "This checkout cannot be passed after Rider acceptance. Contact Admin if you cannot complete it.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberLight.copy(alpha = 0.92f)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+            }
 
             if (isPostPickupLocked) {
                 Row(
@@ -1173,7 +1204,7 @@ private fun ActiveMultiStoreTripCard(
                 } else {
                     val distCustomer = SecurityUtils.calculateDistanceKm(riderLat, riderLng, trip.customerLat, trip.customerLng)
                     val waDigits = SecurityUtils.formatWhatsAppDigits(trip.phone)
-                    val isOutForDelivery = trip.orders.any { it.status == "OUT_FOR_DELIVERY" }
+                    val isOutForDelivery = trip.orders.all { it.status == "OUT_FOR_DELIVERY" }
 
                     Column(
                         modifier = Modifier
@@ -1404,7 +1435,7 @@ private fun ActiveMultiStoreTripCard(
                         Text("Emergency Help", style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                if (!isPostPickupLocked && allowPass) {
+                if (!isPostPickupLocked && !isTripAccepted && allowPass) {
                     OutlinedButton(
                         onClick = onOpenPassModal,
                         border = BorderStroke(1.dp, CrimsonDanger.copy(alpha = 0.5f)),
@@ -1428,11 +1459,69 @@ private fun ActiveMultiStoreTripCard(
                         Icon(Icons.Default.Lock, contentDescription = "Cancellation locked after pickup", tint = CrimsonLight, modifier = Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = if (isPostPickupLocked) "Cancel Locked (Picked Up)" else "Cancel Locked",
+                            text = when {
+                                isPostPickupLocked -> "Cancel Locked (Picked Up)"
+                                isTripAccepted -> "Pass Locked (Accepted)"
+                                else -> "Pass Disabled"
+                            },
                             color = CrimsonLight,
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+private fun formatRiderEventTime(timestampMs: Long?): String? {
+    if (timestampMs == null || timestampMs <= 0L) return null
+    return runCatching {
+        java.text.DateFormat.getDateTimeInstance(
+            java.text.DateFormat.SHORT,
+            java.text.DateFormat.SHORT,
+            java.util.Locale.getDefault()
+        ).format(java.util.Date(timestampMs))
+    }.getOrNull()
+}
+
+@Composable
+private fun TripTimestampTimeline(trip: TripGroup) {
+    val acceptedAt = trip.orders.mapNotNull { it.riderAcceptedAt?.takeIf { value -> value > 0L } }.maxOrNull()
+    val pickedUpAt = trip.orders.mapNotNull { it.pickupVerifiedAt?.takeIf { value -> value > 0L } }.maxOrNull()
+    val transitAt = trip.orders.filter { it.status == "OUT_FOR_DELIVERY" }
+        .mapNotNull { it.outForDeliveryAt ?: it.updatedAt }.maxOrNull()
+    val entries = listOfNotNull(
+        formatRiderEventTime(trip.assignedAt)?.let { "Assigned" to it },
+        formatRiderEventTime(acceptedAt)?.let { "Rider accepted" to it },
+        formatRiderEventTime(pickedUpAt)?.let { "Store pickup verified" to it },
+        formatRiderEventTime(transitAt)?.let { "Transit started" to it }
+    )
+    if (entries.isEmpty()) return
+    Surface(
+        color = TerminalSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, TerminalBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "ORDER TIMELINE",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = TextMuted
+            )
+            entries.forEach { (label, time) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    Text(time, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, color = TextPrimary)
                 }
             }
         }
