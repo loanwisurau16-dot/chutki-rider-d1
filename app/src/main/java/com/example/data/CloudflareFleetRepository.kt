@@ -692,6 +692,12 @@ class CloudflareFleetRepository(context: Context) {
         return engine.snapshot.map { it.emergencies }.distinctUntilChanged()
     }
 
+    /** Force a fresh D1-backed snapshot before a Rider trip transition. */
+    suspend fun refreshAssignedOrders(uid: String): Map<String, OrderRecord>? {
+        engine.ensureStarted()
+        return if (engine.refreshRiderSync(uid)) engine.snapshot.value.assignedOrders else null
+    }
+
     fun observeAssignedOrders(uid: String): Flow<Map<String, OrderRecord>> {
         engine.ensureStarted()
         return engine.snapshot.map { it.assignedOrders }.distinctUntilChanged()
@@ -1167,6 +1173,7 @@ private fun parseOrders(raw: Any): Map<String, OrderRecord> {
                 if (rejObj.boolOrDefault(k, false)) rejectedSet.add(k)
             }
         }
+        val rawStatus = obj.optString("status").ifBlank { "PENDING" }.uppercase()
         val locationLink = obj.strOrNull("locationLink")
             ?: obj.strOrNull("mapLink")
             ?: obj.strOrNull("googleMapsLink")
@@ -1187,7 +1194,7 @@ private fun parseOrders(raw: Any): Map<String, OrderRecord> {
             locationLink = locationLink,
             paymentMode = obj.optString("paymentMode").ifBlank { "COD" }.uppercase(),
             paymentStatus = obj.optString("paymentStatus").uppercase(),
-            status = obj.optString("status").ifBlank { "PENDING" }.uppercase(),
+            status = rawStatus,
             readyForPickup = obj.boolOrDefault("readyForPickup", false),
             readyForPickupAt = obj.longOrNull("readyForPickupAt"),
             totalAmount = obj.dblOrNull("totalAmount") ?: 0.0,
@@ -1206,11 +1213,12 @@ private fun parseOrders(raw: Any): Map<String, OrderRecord> {
             ),
             createdAt = obj.longOrNull("createdAt"),
             updatedAt = obj.longOrNull("updatedAt"),
-            deliveredAt = obj.longOrNull("deliveredAt"),
+            deliveredAt = obj.longOrNull("deliveredAt") ?: obj.longOrNull("updatedAt").takeIf { rawStatus == "DELIVERED" },
             pickupOtp = obj.strOrNull("pickupOtp") ?: obj.strOrNull("pickupCode"),
             pickupOtpHash = obj.strOrNull("pickupOtpHash"),
             pickupVerified = obj.boolOrDefault("pickupVerified", false),
             pickupVerifiedAt = obj.longOrNull("pickupVerifiedAt"),
+            outForDeliveryAt = obj.longOrNull("outForDeliveryAt") ?: obj.longOrNull("updatedAt").takeIf { rawStatus == "OUT_FOR_DELIVERY" },
             cancellationLocked = obj.boolOrDefault("cancellationLocked", false),
             deliveryOtp = obj.strOrNull("deliveryOtp"),
             deliveryOtpHash = obj.strOrNull("deliveryOtpHash"),
