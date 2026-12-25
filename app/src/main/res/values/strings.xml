@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Chutki Rider</string>
-    <string name="brand_subtitle">Multi-Store &amp; Turn-By-Turn GPS Terminal</string>
+    <string name="brand_subtitle">Delivery Partner • Live Orders &amp; GPS</string>
     <string name="security_ribbon_text">Realtime Multi-Store Anti-Scam Dispatch Active</string>
     <string name="tab_active_trips">Active Trips</string>
     <string name="tab_earnings_cash">Earnings</string>
@@ -38,6 +38,7 @@
     <string name="empty_trips_title">No assigned grocery trips</string>
     <string name="empty_trips_subtitle">Turn Online to receive live multi-store auto-dispatches from Admin.</string>
     <string name="cd_brand_icon">Chutki Rider icon</string>
+    <string name="cd_brand_logo">Chutki Rider logo</string>
     <string name="cd_sound_toggle">Toggle trip alert sound</string>
     <string name="cd_qr_code">Admin UPI QR Code</string>
     <string name="cd_close_modal">Close dialog</string>

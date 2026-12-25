@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/gossaigaon_fleet_icon"
+        android:drawable="@drawable/chutki_rider_launcher"
         android:gravity="center" />
 </layer-list>

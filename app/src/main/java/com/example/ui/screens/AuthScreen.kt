@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -77,7 +78,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -209,21 +212,15 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            Box(
+            Image(
+                painter = painterResource(R.drawable.chutki_rider_wordmark),
+                contentDescription = stringResource(R.string.cd_brand_logo),
+                contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(72.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(EmeraldPrimary.copy(alpha = 0.16f))
-                    .border(1.5.dp, EmeraldPrimary.copy(alpha = 0.65f), RoundedCornerShape(22.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.TwoWheeler,
-                    contentDescription = stringResource(R.string.cd_brand_icon),
-                    tint = EmeraldPrimary,
-                    modifier = Modifier.size(40.dp)
-                )
-            }
+                    .fillMaxWidth()
+                    .height(112.dp)
+                    .padding(horizontal = 18.dp)
+            )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
                 text = stringResource(R.string.app_name),
