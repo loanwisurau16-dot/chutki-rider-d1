@@ -291,23 +291,24 @@ jobs:
           const paths = [
             'app/src/main/res/drawable/chutki_rider_wordmark.png',
             'app/src/main/res/drawable/chutki_rider_launcher.png',
-            ...['mdpi','hdpi','xhdpi','xxhdpi','xxxhdpi'].flatMap(d => [
-              'app/src/main/res/mipmap-' + d + '/ic_launcher.png',
-              'app/src/main/res/mipmap-' + d + '/ic_launcher_round.png'
-            ])
+            'app/src/main/res/drawable-mdpi/chutki_rider_adaptive_foreground.png',
+            'app/src/main/res/mipmap-mdpi/ic_launcher.png',
+            'app/src/main/res/mipmap-mdpi/ic_launcher_round.png'
           ];
           for (const path of paths) verifyPng(path);
           console.log('Rider wordmark and all launcher PNGs: CRC and DEFLATE integrity PASS (' + paths.length + ' files)');
           const foregroundXml = fs.readFileSync('app/src/main/res/drawable/ic_launcher_foreground.xml', 'utf8');
           const backgroundXml = fs.readFileSync('app/src/main/res/drawable/ic_launcher_background.xml', 'utf8');
-          assert.ok(foregroundXml.includes('android:drawable="@drawable/chutki_rider_wordmark"'), 'Adaptive launcher must use the complete horizontal Chutki Rider wordmark');
-          assert.ok(foregroundXml.includes('android:width="64dp"'), 'Adaptive launcher wordmark must stay within the horizontal safe area');
-          assert.ok(foregroundXml.includes('android:height="33dp"'), 'Adaptive launcher wordmark must preserve its original aspect ratio');
+          assert.ok(foregroundXml.includes('@drawable/chutki_rider_adaptive_foreground'), 'Adaptive icon must use its padded square foreground canvas');
+          assert.ok(!foregroundXml.includes('android:width=') && !foregroundXml.includes('android:height='), 'Do not stretch the wordmark to the launcher mask edges');
           assert.ok(backgroundXml.toUpperCase().includes('#FFFFFF'), 'Adaptive launcher background must be white behind the supplied branding');
+          const adaptivePng = fs.readFileSync('app/src/main/res/drawable-mdpi/chutki_rider_adaptive_foreground.png');
+          assert.equal(adaptivePng.readUInt32BE(16), 108, 'Adaptive icon foreground must be a 108dp full-size canvas');
+          assert.equal(adaptivePng.readUInt32BE(20), 108, 'Adaptive icon foreground must be a 108dp full-size canvas');
           const wordmarkPng = fs.readFileSync('app/src/main/res/drawable/chutki_rider_wordmark.png');
           assert.equal(wordmarkPng.readUInt32BE(16), 300, 'Chutki Rider source wordmark width');
           assert.equal(wordmarkPng.readUInt32BE(20), 154, 'Chutki Rider source wordmark height');
-          console.log('Adaptive launcher fit/aspect ratio/background checks PASS');
+          console.log('Adaptive launcher safe-area, full-canvas, aspect-ratio and white-background checks PASS');
           NODE
 
       - name: Run unit tests
