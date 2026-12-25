@@ -1515,22 +1515,63 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val uid = (state.authState as? AuthUiState.SignedIn)?.uid ?: return
         val trip = state.activeTrips.firstOrNull { it.tripId == tripId } ?: return
-        if (SecurityUtils.isTripPostPickupLocked(trip)) {
-            repo.logSecurityEvent(
-                uid,
+        if (SecurityUtils.isTripAccepted(trip)) {
+            recordBlockedThreat(
+                "TRIP_PASS_AFTER_ACCEPT_BLOCKED",
                 trip.orders.firstOrNull()?.orderId ?: tripId,
+                "Rider tried passing a checkout after accepting it ($reason)"
+            )
+            showToast("TRIP ACCEPTED — PASS LOCKED. Accepted trips cannot be passed to another Rider.", ToastType.DANGER)
+            return
+        }
+        if (SecurityUtils.isTripPostPickupLocked(trip)) {
+            recordBlockedThreat(
                 "UNAUTHORIZED_CANCEL_ATTEMPT",
-                "Rider attempted post-pickup pass/cancel ($reason)",
-                "BLOCKED"
+                trip.orders.firstOrNull()?.orderId ?: tripId,
+                "Rider attempted post-pickup pass/cancel ($reason)"
             )
             showToast("BLOCKED: Post-pickup cancellation lock is active! Only Admin can cancel.", ToastType.DANGER)
             return
         }
-        showToast("Finding next nearest online rider...", ToastType.INFO)
+        showToast("Checking latest trip status...", ToastType.INFO)
         viewModelScope.launch {
+            val latestOrders = try {
+                repo.refreshAssignedOrders(uid)
+            } catch (_: Throwable) {
+                null
+            }
+            if (latestOrders == null) {
+                showToast("Could not refresh this trip. It was not passed; check internet and retry.", ToastType.DANGER)
+                return@launch
+            }
+            val refreshedOrders = trip.orders.mapNotNull { latestOrders[it.orderId] }
+            if (refreshedOrders.size != trip.orders.size) {
+                showToast("Trip orders changed on the server. Latest data refreshed; contact Admin if the trip is incomplete.", ToastType.WARNING)
+                return@launch
+            }
+            val refreshedTrip = trip.copy(orders = refreshedOrders)
+            if (SecurityUtils.isTripAccepted(refreshedTrip)) {
+                recordBlockedThreat(
+                    "TRIP_PASS_AFTER_ACCEPT_BLOCKED",
+                    refreshedOrders.firstOrNull()?.orderId ?: tripId,
+                    "Server refresh found the checkout already accepted before pass"
+                )
+                showToast("TRIP ACCEPTED — PASS LOCKED. The latest server status confirms this trip was accepted.", ToastType.DANGER)
+                return@launch
+            }
+            if (SecurityUtils.isTripPostPickupLocked(refreshedTrip)) {
+                recordBlockedThreat(
+                    "UNAUTHORIZED_CANCEL_ATTEMPT",
+                    refreshedOrders.firstOrNull()?.orderId ?: tripId,
+                    "Server refresh found a picked-up checkout before pass"
+                )
+                showToast("BLOCKED: A Store order has already been picked up. Only Admin can cancel.", ToastType.DANGER)
+                return@launch
+            }
+            showToast("Finding next nearest online rider...", ToastType.INFO)
             runCatching {
                 repo.passTripToNextNearestRider(
-                    orders = trip.orders,
+                    orders = refreshedOrders,
                     currentUid = uid,
                     riderName = state.rider.name,
                     riderPhone = state.rider.phone,
@@ -1546,12 +1587,20 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                     showToast("No other rider online. Sent to Admin queue.", ToastType.WARNING)
                 }
             }.onFailure { err ->
-                showToast("Error passing trip: ${err.message}", ToastType.DANGER)
+                val latestMessage = err.message.orEmpty()
+                if (latestMessage.contains("already accepted", ignoreCase = true) ||
+                    latestMessage.contains("cannot be passed after", ignoreCase = true)
+                ) {
+                    repo.refreshAssignedOrders(uid)
+                    showToast("TRIP ACCEPTED — PASS LOCKED. Latest trip status has been refreshed.", ToastType.DANGER)
+                } else {
+                    showToast("Error passing trip: $latestMessage", ToastType.DANGER)
+                }
             }
         }
     }
 
-    // Modals
+        // Modals
     fun closeModal() {
         _uiState.update { it.copy(activeModal = ActiveModal.None, isModalBusy = false) }
     }
@@ -1628,27 +1677,71 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startCustomerDoorstepTrip(tripId: String) {
         val state = _uiState.value
+        val uid = (state.authState as? AuthUiState.SignedIn)?.uid ?: return
         val trip = state.activeTrips.firstOrNull { it.tripId == tripId } ?: return
-        val allReady = trip.orders.all {
-            it.pickupVerified || it.status == "PICKED_UP" || it.status == "OUT_FOR_DELIVERY"
-        }
-        if (!allReady) {
-            showToast("Verify store pickup first!", ToastType.DANGER)
+        if (state.rider.suspended) {
+            showToast("Account suspended by Admin!", ToastType.DANGER)
             return
         }
         evaluateGpsRequirement()
         viewModelScope.launch {
+            val latestOrders = try {
+                repo.refreshAssignedOrders(uid)
+            } catch (_: Throwable) {
+                null
+            }
+            if (latestOrders == null) {
+                showToast("Could not refresh order status. No transit update was sent; check internet and retry.", ToastType.DANGER)
+                return@launch
+            }
+            val refreshedOrders = trip.orders.mapNotNull { latestOrders[it.orderId] }
+            if (refreshedOrders.size != trip.orders.size) {
+                showToast("Trip changed on the server. Latest orders have been refreshed; review the trip again.", ToastType.WARNING)
+                return@launch
+            }
+            val invalidOrders = refreshedOrders.filter {
+                it.status !in setOf("PICKED_UP", "OUT_FOR_DELIVERY")
+            }
+            if (invalidOrders.isNotEmpty()) {
+                val statuses = invalidOrders.distinctBy { it.status }.joinToString(", ") { it.status.replace('_', ' ') }
+                showToast(
+                    "Server status has changed ($statuses). Trip refreshed; start transit only when every Store order is picked up.",
+                    ToastType.WARNING
+                )
+                return@launch
+            }
+            if (refreshedOrders.all { it.status == "OUT_FOR_DELIVERY" }) {
+                showToast("This trip is already in transit. Latest server status has been refreshed.", ToastType.INFO)
+                return@launch
+            }
             runCatching {
-                repo.startDoorstepInTransit(trip.orders.map { it.orderId }, state.riderLat, state.riderLng)
+                repo.startDoorstepInTransit(refreshedOrders.map { it.orderId }, state.riderLat, state.riderLng)
+                repo.refreshAssignedOrders(uid)
             }.onSuccess {
-                showToast("In-Transit route started!", ToastType.INFO)
-            }.onFailure {
-                showToast("Failed to start transit: ${it.message}", ToastType.DANGER)
+                showToast("In-Transit route started! Trip status refreshed.", ToastType.SUCCESS)
+            }.onFailure { error ->
+                val afterFailure = runCatching { repo.refreshAssignedOrders(uid) }.getOrNull()
+                val afterOrders = afterFailure?.let { fresh -> trip.orders.mapNotNull { fresh[it.orderId] } }.orEmpty()
+                when {
+                    afterOrders.isNotEmpty() && afterOrders.size == trip.orders.size &&
+                        afterOrders.all { it.status == "OUT_FOR_DELIVERY" } -> {
+                        showToast("Transit was already started by a previous update. Trip status is now refreshed.", ToastType.INFO)
+                    }
+                    afterOrders.any { it.status == "DELIVERED" } -> {
+                        showToast("An order was already delivered before transit could start. Latest trip status has been refreshed.", ToastType.WARNING)
+                    }
+                    else -> {
+                        showToast(
+                            "Trip status changed on the server. Latest status refreshed; review the pickup steps before retrying. ${error.message.orEmpty()}",
+                            ToastType.DANGER
+                        )
+                    }
+                }
             }
         }
     }
 
-    fun openDeliveryVerifyModal(
+        fun openDeliveryVerifyModal(
         tripId: String,
         totalAmount: Double,
         isPrepaid: Boolean,
@@ -1917,6 +2010,15 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val uid = (state.authState as? AuthUiState.SignedIn)?.uid
         val trip = state.activeTrips.firstOrNull { it.tripId == tripId }
+        if (trip != null && SecurityUtils.isTripAccepted(trip)) {
+            recordBlockedThreat(
+                "TRIP_PASS_AFTER_ACCEPT_BLOCKED",
+                trip.orders.firstOrNull()?.orderId ?: tripId,
+                "Tried opening pass modal after accepting checkout"
+            )
+            showToast("TRIP ACCEPTED — PASS LOCKED. Accepted trips cannot be passed to another Rider.", ToastType.DANGER)
+            return
+        }
         if (trip != null && SecurityUtils.isTripPostPickupLocked(trip)) {
             repo.logSecurityEvent(
                 uid,
@@ -1937,8 +2039,17 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun confirmPassTrip(tripId: String, reason: String, note: String) {
         val state = _uiState.value
-        val uid = (state.authState as? AuthUiState.SignedIn)?.uid
         val trip = state.activeTrips.firstOrNull { it.tripId == tripId }
+        if (trip != null && SecurityUtils.isTripAccepted(trip)) {
+            closeModal()
+            recordBlockedThreat(
+                "TRIP_PASS_AFTER_ACCEPT_BLOCKED",
+                trip.orders.firstOrNull()?.orderId ?: tripId,
+                "Tried confirming pass after accepting checkout"
+            )
+            showToast("BLOCKED: Trip already accepted. Passing is no longer allowed.", ToastType.DANGER)
+            return
+        }
         if (trip != null && SecurityUtils.isTripPostPickupLocked(trip)) {
             closeModal()
             recordBlockedThreat(
@@ -1968,7 +2079,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         passTripToNextRider(tripId, combined)
     }
 
-    fun openEmergencySosModal(tripId: String) {
+        fun openEmergencySosModal(tripId: String) {
         if (!_uiState.value.adminSettings.allowRiderSos) {
             showToast("Emergency Help disabled by Admin.", ToastType.INFO)
             return
