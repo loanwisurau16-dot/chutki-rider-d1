@@ -120,6 +120,7 @@ data class FleetUiState(
     val activeTrips: List<TripGroup> = emptyList(),
     val completedTrips: List<TripGroup> = emptyList(),
     val countdownByTrip: Map<String, Int> = emptyMap(),
+    val acceptingTripIds: Set<String> = emptySet(),
     val ratings: List<RiderRating> = emptyList(),
     val feedbacks: List<FeedbackRecord> = emptyList(),
     val emergencyRequests: List<EmergencyRequestRecord> = emptyList(),
@@ -1499,15 +1500,70 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun acceptTrip(tripId: String) {
         val state = _uiState.value
+        val uid = (state.authState as? AuthUiState.SignedIn)?.uid ?: return
         if (state.rider.suspended) {
             showToast("Account suspended by Admin!", ToastType.DANGER)
             return
         }
+        if (tripId in state.acceptingTripIds) return
         val trip = state.activeTrips.firstOrNull { it.tripId == tripId } ?: return
+        if (SecurityUtils.isTripAccepted(trip) || SecurityUtils.isTripPostPickupLocked(trip)) {
+            viewModelScope.launch {
+                runCatching { repo.refreshAssignedOrders(uid) }
+            }
+            showToast("This trip has already been accepted. Latest status is being refreshed.", ToastType.INFO)
+            return
+        }
+        val orderIds = trip.orders.map { it.orderId }.filter { it.isNotBlank() }
+        if (orderIds.isEmpty() || orderIds.size != trip.orders.size) {
+            showToast("Trip order details are incomplete. Refresh the trip before accepting.", ToastType.DANGER)
+            return
+        }
+        _uiState.update { current ->
+            current.copy(acceptingTripIds = current.acceptingTripIds + tripId)
+        }
         viewModelScope.launch {
-            runCatching { repo.acceptOrders(trip.orders.map { it.orderId }) }
-                .onSuccess { showToast("Trip Accepted!", ToastType.SUCCESS) }
-                .onFailure { showToast("Error accepting trip: ${it.message}", ToastType.DANGER) }
+            var requestSucceeded = false
+            var requestError: Throwable? = null
+            try {
+                repo.acceptOrders(orderIds)
+                requestSucceeded = true
+            } catch (error: Throwable) {
+                requestError = error
+            }
+
+            // Always reload the authoritative checkout after an accept response.
+            // This also resolves the case where an earlier parallel tap already won.
+            val latestOrders = runCatching { repo.refreshAssignedOrders(uid) }.getOrNull()
+            val refreshedTripOrders = latestOrders?.let { latest ->
+                trip.orders.mapNotNull { latest[it.orderId] }
+            }.orEmpty()
+            val fullyAcceptedByThisRider =
+                refreshedTripOrders.size == trip.orders.size &&
+                    refreshedTripOrders.all { order ->
+                        (order.riderAccepted == true || (order.riderAcceptedAt ?: 0L) > 0L) &&
+                            (order.assignedRiderId == uid || order.deliveryUid == uid)
+                    }
+
+            when {
+                requestSucceeded -> showToast("Trip Accepted!", ToastType.SUCCESS)
+                fullyAcceptedByThisRider -> showToast(
+                    "Trip was already accepted by the previous request. Latest status refreshed.",
+                    ToastType.SUCCESS
+                )
+                requestError != null -> showToast(
+                    "Error accepting trip: ${requestError.message}",
+                    ToastType.DANGER
+                )
+                else -> showToast(
+                    "Could not confirm trip acceptance. Refresh the trip and retry.",
+                    ToastType.DANGER
+                )
+            }
+
+            _uiState.update { current ->
+                current.copy(acceptingTripIds = current.acceptingTripIds - tripId)
+            }
         }
     }
 
