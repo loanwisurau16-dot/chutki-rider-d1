@@ -238,6 +238,68 @@ jobs:
           console.log('Rider COD summary, display, refresh and deposit guards: PASS');
           NODE
 
+      - name: Verify Rider branding PNGs are complete and decodable
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const zlib = require('node:zlib');
+          const assert = require('node:assert/strict');
+
+          function crc32(bytes) {
+            let crc = 0xffffffff;
+            for (const byte of bytes) {
+              crc ^= byte;
+              for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+            }
+            return (crc ^ 0xffffffff) >>> 0;
+          }
+
+          function verifyPng(path) {
+            const png = fs.readFileSync(path);
+            assert.ok(png.length >= 64, path + ': PNG is too small');
+            assert.deepEqual([...png.subarray(0, 8)], [137,80,78,71,13,10,26,10], path + ': PNG signature is invalid');
+            let offset = 8;
+            let sawHeader = false, sawEnd = false;
+            const imageData = [];
+            while (offset < png.length) {
+              assert.ok(offset + 12 <= png.length, path + ': truncated PNG chunk');
+              const length = png.readUInt32BE(offset);
+              const type = png.toString('ascii', offset + 4, offset + 8);
+              const end = offset + 12 + length;
+              assert.ok(end <= png.length, path + ': truncated ' + type + ' chunk');
+              const chunkTypeAndData = png.subarray(offset + 4, offset + 8 + length);
+              const expectedCrc = png.readUInt32BE(offset + 8 + length);
+              assert.equal(crc32(chunkTypeAndData), expectedCrc, path + ': invalid CRC in ' + type + ' chunk');
+              if (type === 'IHDR') {
+                assert.equal(length, 13, path + ': invalid IHDR length');
+                assert.ok(png.readUInt32BE(offset + 8) > 0 && png.readUInt32BE(offset + 12) > 0, path + ': invalid dimensions');
+                sawHeader = true;
+              } else if (type === 'IDAT') {
+                imageData.push(png.subarray(offset + 8, offset + 8 + length));
+              } else if (type === 'IEND') {
+                assert.equal(length, 0, path + ': invalid IEND');
+                sawEnd = true;
+                assert.equal(end, png.length, path + ': trailing bytes after IEND');
+                break;
+              }
+              offset = end;
+            }
+            assert.ok(sawHeader && sawEnd && imageData.length, path + ': missing required PNG chunks');
+            zlib.inflateSync(Buffer.concat(imageData));
+          }
+
+          const paths = [
+            'app/src/main/res/drawable/chutki_rider_wordmark.png',
+            'app/src/main/res/drawable/chutki_rider_launcher.png',
+            ...['mdpi','hdpi','xhdpi','xxhdpi','xxxhdpi'].flatMap(d => [
+              'app/src/main/res/mipmap-' + d + '/ic_launcher.png',
+              'app/src/main/res/mipmap-' + d + '/ic_launcher_round.png'
+            ])
+          ];
+          for (const path of paths) verifyPng(path);
+          console.log('Rider wordmark and all launcher PNGs: CRC and DEFLATE integrity PASS (' + paths.length + ' files)');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
