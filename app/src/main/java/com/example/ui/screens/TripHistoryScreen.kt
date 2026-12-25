@@ -262,6 +262,8 @@ fun TripHistoryScreen(
                 val earned = summary.totalEarning
                 val breakdownText = RiderEarningsCalculator.formatTripBreakdown(summary, adminSettings)
                 val status = trip.orders.firstOrNull()?.status ?: "DELIVERED"
+                val acceptedAt = trip.orders.mapNotNull { it.riderAcceptedAt?.takeIf { value -> value > 0L } }.maxOrNull()
+                val deliveredAt = trip.orders.mapNotNull { it.deliveredAt?.takeIf { value -> value > 0L } }.maxOrNull()
                 Surface(
                     color = TerminalSurface,
                     shape = RoundedCornerShape(14.dp),
@@ -304,9 +306,39 @@ fun TripHistoryScreen(
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(trip.address, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                        if (acceptedAt != null || deliveredAt != null) {
+                            Spacer(Modifier.height(8.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                acceptedAt?.let { timestamp ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Rider accepted", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                        Text(formatHistoryEventTime(timestamp), style = MaterialTheme.typography.labelSmall, color = SkyInfo, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                deliveredAt?.let { timestamp ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Order delivered", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+                                        Text(formatHistoryEventTime(timestamp), style = MaterialTheme.typography.labelSmall, color = EmeraldBright, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private fun formatHistoryEventTime(timestampMs: Long): String =
+    java.text.DateFormat.getDateTimeInstance(
+        java.text.DateFormat.SHORT,
+        java.text.DateFormat.SHORT,
+        java.util.Locale.getDefault()
+    ).format(java.util.Date(timestampMs))
