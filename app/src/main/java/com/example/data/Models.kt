@@ -129,6 +129,7 @@ data class OrderRecord(
     val readyForPickupAt: Long? = null,
     val pickupVerified: Boolean = false,
     val pickupVerifiedAt: Long? = null,
+    val outForDeliveryAt: Long? = null,
     val cancellationLocked: Boolean = false,
     val deliveryOtp: String? = null,
     val deliveryOtpHash: String? = null,
