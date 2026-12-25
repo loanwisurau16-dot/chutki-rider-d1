@@ -455,7 +455,10 @@ class FleetBackgroundService : Service() {
 
     override fun onDestroy() {
         monitorJobs.forEach { it.cancel() }
+        monitorJobs = emptyList()
         _isRunning.value = false
+        // stopService() can destroy the service without delivering ACTION_STOP; always clean up its FGS notice.
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         serviceScope.cancel()
         super.onDestroy()
     }
