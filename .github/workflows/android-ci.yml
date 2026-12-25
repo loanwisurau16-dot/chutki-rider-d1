@@ -298,7 +298,6 @@ jobs:
           ];
           for (const path of paths) verifyPng(path);
           console.log('Rider wordmark and all launcher PNGs: CRC and DEFLATE integrity PASS (' + paths.length + ' files)');
-          NODE
           const foregroundXml = fs.readFileSync('app/src/main/res/drawable/ic_launcher_foreground.xml', 'utf8');
           const backgroundXml = fs.readFileSync('app/src/main/res/drawable/ic_launcher_background.xml', 'utf8');
           assert.ok(foregroundXml.includes('android:drawable="@drawable/chutki_rider_wordmark"'), 'Adaptive launcher must use the complete horizontal Chutki Rider wordmark');
@@ -309,6 +308,7 @@ jobs:
           assert.equal(wordmarkPng.readUInt32BE(16), 300, 'Chutki Rider source wordmark width');
           assert.equal(wordmarkPng.readUInt32BE(20), 154, 'Chutki Rider source wordmark height');
           console.log('Adaptive launcher fit/aspect ratio/background checks PASS');
+          NODE
 
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
