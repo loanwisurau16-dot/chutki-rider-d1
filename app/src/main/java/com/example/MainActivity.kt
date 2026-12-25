@@ -700,6 +700,7 @@ fun FleetRootScreen(
                                                     stores = uiState.stores,
                                                     adminSettings = uiState.adminSettings,
                                                     countdownByTrip = uiState.countdownByTrip,
+                                                    acceptingTripIds = uiState.acceptingTripIds,
                                                     emergencyRequests = uiState.emergencyRequests,
                                                     riderLat = uiState.riderLat ?: uiState.rider.lat,
                                                     riderLng = uiState.riderLng ?: uiState.rider.lng,
