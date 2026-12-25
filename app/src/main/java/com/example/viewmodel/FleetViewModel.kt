@@ -1600,7 +1600,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-        // Modals
+    // Modals
     fun closeModal() {
         _uiState.update { it.copy(activeModal = ActiveModal.None, isModalBusy = false) }
     }
@@ -1741,7 +1741,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-        fun openDeliveryVerifyModal(
+    fun openDeliveryVerifyModal(
         tripId: String,
         totalAmount: Double,
         isPrepaid: Boolean,
@@ -2079,7 +2079,7 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         passTripToNextRider(tripId, combined)
     }
 
-        fun openEmergencySosModal(tripId: String) {
+    fun openEmergencySosModal(tripId: String) {
         if (!_uiState.value.adminSettings.allowRiderSos) {
             showToast("Emergency Help disabled by Admin.", ToastType.INFO)
             return
