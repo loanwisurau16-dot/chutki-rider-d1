@@ -1492,7 +1492,6 @@ private fun TripTimestampTimeline(trip: TripGroup) {
     val transitAt = trip.orders.filter { it.status == "OUT_FOR_DELIVERY" }
         .mapNotNull { it.outForDeliveryAt ?: it.updatedAt }.maxOrNull()
     val entries = listOfNotNull(
-        formatRiderEventTime(trip.assignedAt)?.let { "Assigned" to it },
         formatRiderEventTime(acceptedAt)?.let { "Rider accepted" to it },
         formatRiderEventTime(pickedUpAt)?.let { "Store pickup verified" to it },
         formatRiderEventTime(transitAt)?.let { "Transit started" to it }
