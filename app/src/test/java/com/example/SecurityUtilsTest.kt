@@ -98,6 +98,40 @@ class SecurityUtilsTest {
     }
 
     @Test
+    fun `accepted trips are pass locked even before pickup`() {
+        fun trip(order: OrderRecord) = com.example.data.TripGroup(
+            tripId = "trip_accept_lock",
+            customerUid = "cust_1",
+            phone = "9876543210",
+            address = "Gossaigaon",
+            customerLat = null,
+            customerLng = null,
+            locationLink = "",
+            paymentMode = "COD",
+            paymentStatus = "COD",
+            emergencyAlert = false,
+            emergencyDetails = "",
+            assignedAt = 1000L,
+            orders = listOf(order)
+        )
+
+        val waiting = trip(OrderRecord(orderId = "o1", status = "READY_FOR_PICKUP"))
+        assertFalse(SecurityUtils.isTripAccepted(waiting))
+        assertFalse(SecurityUtils.isTripPassLocked(waiting))
+
+        val acceptedByFlag = trip(OrderRecord(orderId = "o2", status = "READY_FOR_PICKUP", riderAccepted = true))
+        assertTrue(SecurityUtils.isTripAccepted(acceptedByFlag))
+        assertTrue(SecurityUtils.isTripPassLocked(acceptedByFlag))
+
+        val acceptedByTimestamp = trip(OrderRecord(orderId = "o3", status = "READY_FOR_PICKUP", riderAcceptedAt = 1735123456789L))
+        assertTrue(SecurityUtils.isTripAccepted(acceptedByTimestamp))
+        assertTrue(SecurityUtils.isTripPassLocked(acceptedByTimestamp))
+
+        val pickedUp = trip(OrderRecord(orderId = "o4", status = "PICKED_UP"))
+        assertFalse(SecurityUtils.isTripAccepted(pickedUp))
+        assertTrue(SecurityUtils.isTripPassLocked(pickedUp))
+    }
+    @Test
     fun `rider agreement checkup detects admin document edits and version bumps`() {
         val initialAdmin = AdminSettings(
             agreementVersion = "1.0",
