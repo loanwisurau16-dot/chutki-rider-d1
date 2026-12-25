@@ -1569,6 +1569,10 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
 
     fun passTripToNextRider(tripId: String, reason: String) {
         val state = _uiState.value
+        if (tripId in state.acceptingTripIds) {
+            showToast("Trip acceptance is in progress. Passing is paused.", ToastType.INFO)
+            return
+        }
         val uid = (state.authState as? AuthUiState.SignedIn)?.uid ?: return
         val trip = state.activeTrips.firstOrNull { it.tripId == tripId } ?: return
         if (SecurityUtils.isTripAccepted(trip)) {
