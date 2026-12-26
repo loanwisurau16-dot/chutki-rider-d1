@@ -314,6 +314,19 @@ jobs:
           console.log('Adaptive launcher safe-area, full-canvas, aspect-ratio and white-background checks PASS');
           NODE
 
+      - name: Verify Rider update prompt can be retried after cancel or download failure
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs');
+          const assert = require('node:assert/strict');
+          const source = fs.readFileSync('app/src/main/java/com/example/AppUpdateChecker.kt', 'utf8');
+          assert.ok(source.includes('promptedVersion.compareAndSet(latest, 0L)'), 'Deferring/dismissing an update must allow the same version to be prompted again');
+          assert.ok(source.includes('promptedVersion.compareAndSet(version, 0L)'), 'A failed APK download must allow the same version to be prompted again');
+          assert.ok(source.includes('dialog.setOnCancelListener'), 'Back/outside dialog dismissal must clear the prompt marker');
+          assert.ok(source.includes('builder.setNegativeButton("Later")'), 'Later must clear the prompt marker');
+          console.log('Rider update prompt retry lifecycle: PASS');
+          NODE
+
       - name: Run unit tests
         run: gradle --no-daemon testDebugUnitTest
 
