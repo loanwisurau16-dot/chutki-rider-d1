@@ -5,6 +5,7 @@ import com.example.data.PickupCodeAccessPolicy
 import com.example.data.RiderEarningsCalculator
 import com.example.data.SettlementRecord
 import com.example.data.normalizeRiderKycStatus
+import com.example.data.resolveAlertingTripIds
 import com.example.data.resolveAssignmentStartedAtMs
 import org.junit.Assert.*
 import org.junit.Test
@@ -57,6 +58,49 @@ class ExampleUnitTest {
       resolveAssignmentStartedAtMs(null, null, createdAtMs)
     )
     assertNull(resolveAssignmentStartedAtMs(null, null, null))
+  }
+
+  @Test
+  fun assignedTripRingtoneContinuesOnlyWhileNewTripIsPending() {
+    val firstAlert = resolveAlertingTripIds(
+      previouslyAlertingTripIds = emptySet(),
+      currentlyPendingTripIds = setOf("trip-new"),
+      newlyAssignedTripIds = setOf("trip-new")
+    )
+    assertEquals(setOf("trip-new"), firstAlert)
+
+    val withSecondTrip = resolveAlertingTripIds(
+      previouslyAlertingTripIds = firstAlert,
+      currentlyPendingTripIds = setOf("trip-new", "trip-second"),
+      newlyAssignedTripIds = setOf("trip-second")
+    )
+    assertEquals(setOf("trip-new", "trip-second"), withSecondTrip)
+
+    // Accepting the first trip stops only that trip's alert; another pending
+    // newly assigned trip keeps its ringtone active.
+    val afterFirstAccepted = resolveAlertingTripIds(
+      previouslyAlertingTripIds = withSecondTrip,
+      currentlyPendingTripIds = setOf("trip-second"),
+      newlyAssignedTripIds = emptySet()
+    )
+    assertEquals(setOf("trip-second"), afterFirstAccepted)
+
+    // Passing/removing the final trip stops the looping ringtone.
+    val afterPassed = resolveAlertingTripIds(
+      previouslyAlertingTripIds = afterFirstAccepted,
+      currentlyPendingTripIds = emptySet(),
+      newlyAssignedTripIds = emptySet()
+    )
+    assertTrue(afterPassed.isEmpty())
+
+    // Initial sync does not start a ringtone for an old pending trip.
+    assertTrue(
+      resolveAlertingTripIds(
+        previouslyAlertingTripIds = emptySet(),
+        currentlyPendingTripIds = setOf("old-trip"),
+        newlyAssignedTripIds = emptySet()
+      ).isEmpty()
+    )
   }
 
   @Test

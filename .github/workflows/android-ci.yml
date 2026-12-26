@@ -132,7 +132,10 @@ jobs:
           assert.ok(fs.existsSync('app/src/main/res/raw/order_assigned.mp3'), 'assigned-order ringtone asset is missing');
           assert.ok(helper.includes('CHANNEL_NEW_TRIP_ASSIGNED') && helper.includes('setSound(assignedOrderSound, audioAttrs)'), 'background notification channel is not wired to the custom sound');
           assert.ok(helper.includes('NotificationCompat.Builder(context, CHANNEL_NEW_TRIP_ASSIGNED)'), 'new order and test notifications must use the custom channel');
-          assert.ok(main.includes('RingtoneManager.getRingtone') && main.includes('R.raw.order_assigned'), 'foreground alert is not using the assigned-order ringtone');
+          assert.ok(main.includes('MediaPlayer.create(context.applicationContext, R.raw.order_assigned)'), 'foreground alert is not using the assigned-order sound');
+          assert.ok(main.includes('player.isLooping = true') && main.includes('awaitCancellation()'), 'foreground ringtone must loop until its pending-trip state clears');
+          assert.ok(main.includes('player.release()') && !main.includes('delay(4_500L)'), 'foreground ringtone must release cleanly without a fixed 4.5-second cutoff');
+          assert.ok(viewModel.includes('alertingTripIds = com.example.data.resolveAlertingTripIds('), 'pending assigned trips must own the ringtone lifecycle');
           assert.ok(viewModel.includes('val triggerChime = shouldChime'), 'ready-for-pickup events must not trigger the new-order ringtone');
           console.log('Assigned-order ringtone foreground/background routing: PASS');
           NODE

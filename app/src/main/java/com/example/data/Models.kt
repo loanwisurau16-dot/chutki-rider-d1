@@ -96,6 +96,18 @@ fun resolveAssignmentStartedAtMs(
         ?: dispatchUpdatedAtMs?.takeIf { it > 0L }
         ?: createdAtMs?.takeIf { it > 0L }
 
+/**
+ * Retain ringtone alerts for newly assigned trips until they are accepted,
+ * passed to another Rider, completed, or otherwise removed from the pending set.
+ * Existing pending trips on the initial app sync are intentionally not replayed.
+ */
+fun resolveAlertingTripIds(
+    previouslyAlertingTripIds: Set<String>,
+    currentlyPendingTripIds: Set<String>,
+    newlyAssignedTripIds: Set<String>
+): Set<String> =
+    (previouslyAlertingTripIds + newlyAssignedTripIds).intersect(currentlyPendingTripIds)
+
 data class OrderRecord(
     val orderId: String = "",
     val batchGroupId: String = "",

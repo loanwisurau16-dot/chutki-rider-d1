@@ -7,7 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.media.AudioAttributes
-import android.media.RingtoneManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -98,7 +98,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.notifications.FleetAppForegroundTracker
 import com.example.notifications.FleetNotificationHelper
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.ui.components.AdminAlertsCluster
@@ -364,24 +364,28 @@ fun FleetRootScreen(
         }
     }
 
-    LaunchedEffect(uiState.chimeCounter, uiState.soundEnabled) {
-        if (uiState.chimeCounter > 0 && uiState.soundEnabled) {
-            val ringtone = runCatching {
-                RingtoneManager.getRingtone(
-                    context.applicationContext,
-                    Uri.parse("android.resource://${context.packageName}/${R.raw.order_assigned}")
-                )
+    LaunchedEffect(uiState.alertingTripIds, uiState.acceptingTripIds, uiState.soundEnabled) {
+        val hasUnacceptedAlert = uiState.alertingTripIds.any { it !in uiState.acceptingTripIds }
+        if (hasUnacceptedAlert && uiState.soundEnabled) {
+            val player = runCatching {
+                MediaPlayer.create(context.applicationContext, R.raw.order_assigned)
             }.getOrNull()
-            try {
-                ringtone?.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                ringtone?.play()
-                delay(4_500L)
-            } catch (_: Throwable) {
-            } finally {
-                runCatching { ringtone?.stop() }
+            if (player != null) {
+                try {
+                    player.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    player.isLooping = true
+                    player.setVolume(1.0f, 1.0f)
+                    player.start()
+                    awaitCancellation()
+                } finally {
+                    runCatching { if (player.isPlaying) player.stop() }
+                    runCatching { player.release() }
+                }
             }
         }
     }

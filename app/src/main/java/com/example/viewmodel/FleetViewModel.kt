@@ -146,6 +146,7 @@ data class FleetUiState(
     val isBackendConnected: Boolean = true,
     val gpsState: GpsRadarState = GpsRadarState.Hidden,
     val soundEnabled: Boolean = true,
+    val alertingTripIds: Set<String> = emptySet(),
     val chimeCounter: Int = 0,
     val selectedTab: RiderTab = RiderTab.ACTIVE,
     val activeModal: ActiveModal = ActiveModal.None,
@@ -374,8 +375,38 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
         val j7 = viewModelScope.launch {
             var initializedReadySet = false
             val knownReadyOrderIds = mutableSetOf<String>()
+            var activeOrdersInitialized = false
+            val knownActiveOrderIds = mutableSetOf<String>()
             repo.observeAssignedOrders(uid).collect { orders ->
-                val activeCount = orders.values.count { !SecurityUtils.isOrderCompleted(it) }
+                val activeOrders = orders.values.filter { !SecurityUtils.isOrderCompleted(it) }
+                val newlyArrivedOrders = if (!activeOrdersInitialized) {
+                    activeOrdersInitialized = true
+                    knownActiveOrderIds.addAll(activeOrders.map { it.orderId }.filter { it.isNotBlank() })
+                    emptyList()
+                } else {
+                    val arrived = activeOrders.filter {
+                        it.orderId.isNotBlank() && it.orderId !in knownActiveOrderIds
+                    }
+                    knownActiveOrderIds.clear()
+                    knownActiveOrderIds.addAll(activeOrders.map { it.orderId }.filter { it.isNotBlank() })
+                    arrived
+                }
+                val groupedActiveOrders = activeOrders.groupBy {
+                    it.batchGroupId.ifBlank { "${it.customerUid}_${it.createdAt ?: it.orderId}" }
+                }
+                val currentlyPendingTripIds = groupedActiveOrders
+                    .filterValues { tripOrders ->
+                        tripOrders.none { order ->
+                            order.riderAccepted == true ||
+                                (order.riderAcceptedAt ?: 0L) > 0L ||
+                                SecurityUtils.isOrderPostPickupLocked(order)
+                        }
+                    }
+                    .keys
+                val newlyAssignedTripIds = newlyArrivedOrders.mapTo(mutableSetOf()) { order ->
+                    order.batchGroupId.ifBlank { "${order.customerUid}_${order.createdAt ?: order.orderId}" }
+                }
+                val activeCount = activeOrders.size
                 val shouldChime = prevActiveCount != null && activeCount > prevActiveCount!!
                 prevActiveCount = activeCount
 
@@ -397,6 +428,11 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { state ->
                     state.copy(
                         assignedOrders = orders,
+                        alertingTripIds = com.example.data.resolveAlertingTripIds(
+                            previouslyAlertingTripIds = state.alertingTripIds,
+                            currentlyPendingTripIds = currentlyPendingTripIds,
+                            newlyAssignedTripIds = newlyAssignedTripIds
+                        ),
                         chimeCounter = if (triggerChime) state.chimeCounter + 1 else state.chimeCounter,
                         activeModal = if (shouldClosePickupModal) ActiveModal.None else state.activeModal,
                         isModalBusy = if (shouldClosePickupModal) false else state.isModalBusy
@@ -1592,6 +1628,9 @@ class FleetViewModel(application: Application) : AndroidViewModel(application) {
             )
             showToast("BLOCKED: Post-pickup cancellation lock is active! Only Admin can cancel.", ToastType.DANGER)
             return
+        }
+        _uiState.update { current ->
+            current.copy(alertingTripIds = current.alertingTripIds - tripId)
         }
         showToast("Checking latest trip status...", ToastType.INFO)
         viewModelScope.launch {
