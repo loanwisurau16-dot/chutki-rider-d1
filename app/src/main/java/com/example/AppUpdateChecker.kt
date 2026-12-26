@@ -65,9 +65,19 @@ object AppUpdateChecker {
                         .setPositiveButton("Download update") { _, _ ->
                             downloadAndInstall(activity, downloadUrl, latest, manifest.optString("apkSha256", ""))
                         }
-                    if (!force) builder.setNegativeButton("Later", null)
+                    if (!force) {
+                        builder.setNegativeButton("Later") { _, _ ->
+                            // Allow the same release to be offered again after the user defers it.
+                            promptedVersion.compareAndSet(latest, 0L)
+                        }
+                    }
                     builder.setCancelable(!force)
-                    builder.show()
+                    val dialog = builder.create()
+                    dialog.setOnCancelListener {
+                        // Back/outside dismissal must not permanently hide this release.
+                        promptedVersion.compareAndSet(latest, 0L)
+                    }
+                    dialog.show()
                 }
             } catch (error: Exception) {
                 Log.w(TAG, "Update check skipped; app startup continues", error)
@@ -164,6 +174,8 @@ object AppUpdateChecker {
                 }
             } catch (error: Exception) {
                 part.delete()
+                // A failed download must make the same version eligible for another prompt.
+                promptedVersion.compareAndSet(version, 0L)
                 Log.e(TAG, "Rider update download failed", error)
                 activity.runOnUiThread {
                     if (progress.isShowing) progress.dismiss()
